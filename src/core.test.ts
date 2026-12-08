@@ -1,38 +1,69 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { Rect, bottom, contains, divide, expand, isTappableName, matchesPattern, overlapArea, parsePatterns, resolveTargets, right, statusOf, words } from './core'
+import { LayerLike, Rect, bottom, contains, divide, expand, hasDirectStateLayer, hasStateLayer, isStateLayerName, overlapArea, resolveTargets, right, statusOf } from './core'
 
 const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 0.001, `${a} is not ${b}`)
 
-test('words splits camel case, slashes and dashes', () => {
-  assert.deepEqual(words('IconButton/close-sm'), ['icon', 'button', 'close', 'sm'])
+const layer = (name: string, type = 'FRAME', children?: LayerLike[]): LayerLike => ({ name, type, children })
+
+test('state layer names in any spelling', () => {
+  for (const n of ['State layer', 'state-layer', 'StateLayer', '.state layer', 'State Layer / hover', '🔵 state_layer']) {
+    assert.ok(isStateLayerName(n), n)
+  }
+  for (const n of ['State', 'Layer', 'Statement layer', 'Estate', 'Label']) assert.ok(!isStateLayerName(n), n)
 })
 
-test('patterns match whole words only', () => {
-  assert.ok(matchesPattern('Icon Button', 'button'))
-  assert.ok(matchesPattern('IconButton', 'icon button'))
-  assert.ok(!matchesPattern('Table', 'tab'))
-  assert.ok(!matchesPattern('Buttons', 'button'))
-  assert.ok(!matchesPattern('Button icon', 'icon button'))
+test('a component with a state layer is tappable', () => {
+  const button = layer('Button', 'INSTANCE', [layer('State layer', 'RECTANGLE'), layer('Label', 'TEXT')])
+  assert.ok(hasStateLayer(button))
 })
 
-test('exclude patterns win over include patterns', () => {
-  const inc = parsePatterns('button, tab, chip')
-  const exc = parsePatterns('group, bar')
-  assert.ok(isTappableName(['Tab'], inc, exc))
-  assert.ok(!isTappableName(['Tab bar'], inc, exc))
-  assert.ok(!isTappableName(['Button group'], inc, exc))
-  assert.ok(!isTappableName(['Avatar'], inc, exc))
+test('the state layer may sit a few frames deep, or be a nested instance itself', () => {
+  const deep = layer('Nav item', 'INSTANCE', [layer('Container', 'FRAME', [layer('Icon wrap', 'FRAME', [layer('state-layer', 'FRAME')])])])
+  const asInstance = layer('Avatar', 'INSTANCE', [layer('Image', 'RECTANGLE'), layer('State layer', 'INSTANCE', [layer('Overlay', 'RECTANGLE')])])
+  assert.ok(hasStateLayer(deep))
+  assert.ok(hasStateLayer(asInstance))
 })
 
-test('exclude words only look at the last part of a component path', () => {
-  const inc = parsePatterns('button, tab')
-  const exc = parsePatterns('group, bar, label')
-  assert.ok(isTappableName(['Tab Bar/Tab'], inc, exc))
-  assert.ok(isTappableName(['Navigation bar/Back button'], inc, exc))
-  assert.ok(isTappableName(['Button/Primary'], inc, exc))
-  assert.ok(!isTappableName(['Tab bar'], inc, exc))
-  assert.ok(!isTappableName(['Button label'], inc, exc))
+test('a card is not tappable just because it holds a button', () => {
+  const button = layer('Button', 'INSTANCE', [layer('State layer', 'RECTANGLE')])
+  const card = layer('Card', 'INSTANCE', [layer('Title', 'TEXT'), layer('Actions', 'FRAME', [button])])
+  assert.ok(!hasStateLayer(card))
+  assert.ok(hasStateLayer(button))
+})
+
+test('content inside a slot is judged on its own', () => {
+  const button = layer('Button', 'INSTANCE', [layer('State layer', 'RECTANGLE')])
+  const sheet = layer('Bottom sheet', 'INSTANCE', [layer('Slot', 'SLOT', [button])])
+  assert.ok(!hasStateLayer(sheet))
+})
+
+test('a hand-built row dropped into a slot does not make the whole card tappable', () => {
+  const row = layer('Row', 'FRAME', [layer('State layer', 'RECTANGLE'), layer('Label', 'TEXT')])
+  const card = layer('Card', 'INSTANCE', [layer('Slot', 'SLOT', [row])])
+  assert.ok(!hasStateLayer(card))
+  assert.ok(hasDirectStateLayer(row))
+})
+
+test('a plain frame counts only when the state layer sits directly inside it', () => {
+  const detached = layer('Button', 'FRAME', [layer('State layer', 'RECTANGLE'), layer('Label', 'TEXT')])
+  const toolbar = layer('Toolbar', 'FRAME', [detached])
+  const screen = layer('Screen', 'FRAME', [toolbar])
+  assert.ok(hasDirectStateLayer(detached))
+  assert.ok(!hasDirectStateLayer(toolbar))
+  assert.ok(!hasDirectStateLayer(screen))
+})
+
+test('a chip and the icon button inside it are both tappable', () => {
+  const remove = layer('Icon button', 'INSTANCE', [layer('State layer', 'RECTANGLE')])
+  const chip = layer('Chip', 'INSTANCE', [layer('State layer', 'RECTANGLE'), layer('Label', 'TEXT'), remove])
+  assert.ok(hasStateLayer(chip))
+  assert.ok(hasStateLayer(remove))
+})
+
+test('a plain layer and an icon without a state layer are not tappable', () => {
+  assert.ok(!hasStateLayer(layer('Icon', 'INSTANCE', [layer('Vector', 'VECTOR')])))
+  assert.ok(!hasStateLayer(layer('Divider', 'LINE')))
 })
 
 test('expand grows around the centre and never shrinks', () => {

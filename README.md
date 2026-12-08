@@ -1,27 +1,33 @@
 # TouchTargetOneUI
 
-A Figma plugin proof of concept: touch targets as a toggle, instead of padding baked into components.
+A Figma plugin that shows and checks touch targets, built as one accordion section ("Touch targets") in the style of the Jio OneUI plugin so it can be added there below Switchables.
 
 ## What it does
 
-- **Show targets** draws each tappable layer's hit area over the selected screen. Nothing in the design moves. Where two targets would collide, each one shifts away from its neighbour and still contains its own layer, so two small icons side by side can both get a full target. While targets are shown they follow the design: swap, move or resize a layer and they redraw.
-- **Details** lists every tappable layer with its visible size, its target size and how far the target extends on each side (the numbers a developer needs).
-- **Adjust the selected layer** marks a layer (or every copy of its component) as tappable or not, and sets a target size for one layer only.
-- **Make room in the layout** wraps each small tappable layer in a container of the target size, so neighbours are pushed apart. Remove puts everything back. This is the only part that changes the design.
+- **Targets: Show / Hide.** Draws each tappable layer's hit area over the selected frame: green is full size, amber is reduced, red is too small. Nothing in the design moves. The targets stay on that frame until you press Hide, and redraw when the design changes.
+- **Size.** `auto` reads the `touchTarget/min` variable, so variable modes apply (44 when the file has no such variable). `iOS – 44` and `Android – 40` are fixed sizes.
+- **This layer / This component.** Turn a touch target on or off for one layer, or for every copy of a component in the file. Use it when the plugin gets a layer wrong.
+- **Containers: Add / Remove.** Add wraps small tappable layers in a frame of the target size, so the layout shifts. Remove undoes it.
 
-The minimum size is read from a number variable (default name `touchTarget/min`), resolved per layer so variable modes such as iOS and Android apply.
+## How it finds tappable layers
 
-Layers are recognised by the library component they come from, not by their layer name: a Button instance renamed to "ABCD" is still a Button.
+A component is tappable when it has its own layer called "State layer" (any spelling). Layers inside nested components and slots are checked on their own, so a card is not tappable just because it holds a button. A plain frame with a state layer directly inside it (a detached button) and a frame with a prototype tap also count. Your own choice in "This layer" or "This component" always wins.
+
+Where two targets would collide, each one shifts away from its neighbour and still contains its own layer, so two small icons side by side can both get a full target.
 
 ## Status
 
-Type-checks against Figma's plugin typings and passes unit tests on the geometry (including 400 random layouts) and name matching. The panel has been checked in a browser. Not yet run inside Figma.
+Type-checks against Figma's plugin typings. Unit tests cover the geometry (including 2,000 random layouts) and the state-layer detection. Two independent code reviews were run and their findings fixed. The panel has been checked in a browser. The plugin runs in Figma; the latest changes have not been checked there yet.
 
 ## Try it
 
 1. In Figma desktop: Plugins → Development → Import plugin from manifest.
 2. Choose `manifest.json` in this folder.
-3. Run it, open Settings, press "Insert a demo screen", then press "Show targets".
+3. Select a frame and press Show.
+
+## Adding it to another plugin
+
+`ui.html` holds one `<section class="tt">` with its own scoped styles and script. Every message between the panel and the plugin code starts with `tt:`, so a host plugin can route them to `handle()` in `src/code.ts` without clashing with its own messages.
 
 ## Develop
 

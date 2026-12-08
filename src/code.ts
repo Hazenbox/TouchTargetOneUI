@@ -1,4 +1,4 @@
-import { Rect, Status, TargetIn, TargetOut, fmt, isTappableName, parsePatterns, resolveTargets } from './core'
+import { Rect, Status, TargetIn, TargetOut, fmt, hasDirectStateLayer, hasStateLayer, isStateLayerName, resolveTargets } from './core'
 
 // ---------------------------------------------------------------------------
 // Settings and keys
@@ -7,31 +7,32 @@ import { Rect, Status, TargetIn, TargetOut, fmt, isTappableName, parsePatterns, 
 const KEY_OVERLAY = 'tt-overlay' // on the overlay frame
 const KEY_WRAPPER = 'tt-wrapper' // on an applied container
 const KEY_MARK = 'tt-mark' // 'yes' | 'no' on a layer the designer marked by hand
-const KEY_SIZE = 'tt-size' // a custom target size on one layer
 const KEY_COMPONENTS = 'tt-components' // on the document: component key -> 'yes' | 'no'
 const SETTINGS_KEY = 'touch-target-settings-v1'
 
+type SizeChoice = 'auto' | 'ios' | 'android'
+
 interface Settings {
-  variableName: string
-  manualSize: number
-  floor: number
-  include: string
-  exclude: string
-  matchLayerNames: boolean
-  clipToScreen: boolean
+  /** auto reads the size variable; the two presets are fixed platform sizes. */
+  size: SizeChoice
 }
 
-const DEFAULTS: Settings = {
-  variableName: 'touchTarget/min',
-  manualSize: 44,
-  floor: 24,
-  include: 'button, icon button, checkbox, radio, switch, toggle, chip, tab, link, fab',
-  exclude: 'group, bar, list, set, container, label, content, preview, card, banner',
-  matchLayerNames: false,
-  clipToScreen: true,
-}
+const DEFAULTS: Settings = { size: 'auto' }
+
+/** The variable `auto` reads. Spelling is loose: "touchTarget.min" and "touch-target/min" match too. */
+const VARIABLE_NAME = 'touchTarget/min'
+const PRESETS: { [k in 'ios' | 'android']: number } = { ios: 44, android: 40 }
+/** Used on auto when the file has no size variable. */
+const FALLBACK_SIZE = 44
+/** Below this a target counts as too small (the 24px minimum in the touch target guideline). */
+const FLOOR = 24
 
 let settings: Settings = { ...DEFAULTS }
+
+// Each run of the plugin tags its own overlay, so two people showing targets
+// on the same page never remove each other's.
+const USER = figma.currentUser && figma.currentUser.id ? figma.currentUser.id : 'anon'
+const SESSION = `${USER}:${Date.now()}`
 
 // ---------------------------------------------------------------------------
 // Token lookup: the minimum size comes from a Figma variable when one exists
@@ -55,7 +56,7 @@ function pickByName<T extends { name: string }>(list: T[], wanted: string): T | 
 }
 
 async function findToken(force: boolean): Promise<Token> {
-  const wanted = norm(settings.variableName)
+  const wanted = norm(VARIABLE_NAME)
   if (!force && token.lookedUp === wanted) return token
   token = { variable: null, collection: null, source: 'none', lookedUp: wanted }
   if (!wanted) return token
@@ -88,62 +89,25 @@ async function findToken(force: boolean): Promise<Token> {
   return token
 }
 
-function customSizeOf(node: SceneNode): number {
-  const v = Number(node.getPluginData(KEY_SIZE))
-  return v > 0 ? v : 0
-}
-
 function minFor(node: SceneNode): number {
-  // A size the designer set on this one layer wins over the token.
-  const custom = customSizeOf(node)
-  if (custom) return custom
+  if (settings.size !== 'auto') return PRESETS[settings.size]
   if (token.variable) {
     try {
       const v = token.variable.resolveForConsumer(node).value
-      if (typeof v === 'number') return v
+      // A variable set to 0 (a desktop mode, say) would switch every target off: use the fallback instead.
+      if (typeof v === 'number' && v > 0) return v
     } catch (e) {
       // fall through
     }
   }
-  return settings.manualSize
-}
-
-async function createTokens(): Promise<string> {
-  const name = settings.variableName.trim() || DEFAULTS.variableName
-  const existing = await findToken(true)
-  if (existing.variable) return `"${name}" already exists, so nothing was created.`
-
-  const collection = figma.variables.createVariableCollection('Touch target')
-  const variable = figma.variables.createVariable(name, collection, 'FLOAT')
-  variable.scopes = ['WIDTH_HEIGHT']
-  variable.description = 'Minimum touch target. Read by the Touch Targets plugin.'
-  const first = collection.modes[0].modeId
-  collection.renameMode(first, 'iOS')
-  variable.setValueForMode(first, 44)
-
-  const skipped: string[] = []
-  for (const [modeName, value] of [
-    ['Android', 48],
-    ['Relaxed', 32],
-  ] as [string, number][]) {
-    try {
-      const id = collection.addMode(modeName)
-      variable.setValueForMode(id, value)
-    } catch (e) {
-      skipped.push(modeName)
-    }
-  }
-  await findToken(true)
-  return skipped.length
-    ? `Created "${name}" with the iOS mode only. This plan did not allow: ${skipped.join(', ')}.`
-    : `Created "${name}" with modes iOS 44, Android 48 and Relaxed 32.`
+  return FALLBACK_SIZE
 }
 
 // ---------------------------------------------------------------------------
 // Finding tappable layers
 // ---------------------------------------------------------------------------
 
-type Reason = 'name' | 'prototype' | 'marked' | 'component'
+type Reason = 'state' | 'prototype' | 'marked' | 'component'
 
 interface Found {
   node: SceneNode
@@ -172,7 +136,7 @@ function hasTapReaction(node: SceneNode): boolean {
 /** A phone-sized frame sitting directly on the page: a screen, not a control. */
 function isScreen(node: SceneNode): boolean {
   const p = node.parent
-  return !!p && (p.type === 'PAGE' || p.type === 'SECTION') && node.width >= 320 && node.height >= 480
+  return node.type === 'FRAME' && !!p && (p.type === 'PAGE' || p.type === 'SECTION') && node.width >= 320 && node.height >= 480
 }
 
 /** Components the designer marked for the whole file, by library key. */
@@ -186,30 +150,50 @@ function loadComponentMarks(): void {
   }
 }
 
-interface Identity {
-  /** Names to match against the patterns. */
-  names: string[]
-  /** The library key of the component (or its set), when the layer is one. */
-  key: string
+/** The library key of the component a layer comes from (the set's key for a variant), with its name. */
+async function componentOf(node: SceneNode): Promise<{ key: string; name: string } | null> {
+  try {
+    let main: ComponentNode | null = null
+    if (node.type === 'INSTANCE') main = await node.getMainComponentAsync()
+    else if (node.type === 'COMPONENT') main = node
+    if (!main) return null
+    const set = main.parent && main.parent.type === 'COMPONENT_SET' ? main.parent : null
+    return set ? { key: set.key, name: set.name } : { key: main.key, name: main.name }
+  } catch (e) {
+    return null // a missing or unreachable library component
+  }
 }
 
 /**
- * What a layer is, judged by the component it comes from and not by its layer name:
- * a Button instance renamed to "ABCD" is still the Button component.
+ * True when a layer is part of a component's own build (so the component speaks for it),
+ * false for layers the designer placed: on a screen, or dropped into a slot.
  */
-async function identityOf(node: SceneNode): Promise<Identity | null> {
-  if (node.type === 'INSTANCE') {
-    const main = await node.getMainComponentAsync()
-    if (!main) return { names: [node.name], key: '' }
-    const set = main.parent && main.parent.type === 'COMPONENT_SET' ? main.parent : null
-    // For a variant, use the set's name: variant names ("Has link=false") cause false matches.
-    return { names: [set ? set.name : main.name], key: set ? set.key : main.key }
+function isComponentPart(node: SceneNode): boolean {
+  let p: BaseNode | null = node.parent
+  while (p) {
+    if ((p.type as string) === 'SLOT') return false
+    if (p.type === 'INSTANCE' || p.type === 'COMPONENT') return true
+    p = p.parent
   }
-  if (node.type === 'COMPONENT') {
-    const set = node.parent && node.parent.type === 'COMPONENT_SET' ? node.parent : null
-    return { names: [set ? set.name : node.name], key: set ? set.key : node.key }
+  return false
+}
+
+/** What the plugin decides about a layer on its own, before any choice made for that one layer. */
+async function autoReason(node: SceneNode, anyComponentMarks: boolean): Promise<Reason | null> {
+  if (node.type === 'COMPONENT_SET' || node.type === 'SECTION' || isScreen(node)) return null
+  const isComponent = node.type === 'INSTANCE' || node.type === 'COMPONENT'
+  // The state layer itself is never the tappable thing. (A variant may mention it in its name.)
+  if (node.type !== 'COMPONENT' && isStateLayerName(node.name)) return null
+  if (isComponent && anyComponentMarks) {
+    const c = await componentOf(node)
+    const forComponent = c ? componentMarks[c.key] : undefined
+    if (forComponent === 'yes') return 'component'
+    if (forComponent === 'no') return null
   }
-  if (settings.matchLayerNames && (node.type === 'FRAME' || node.type === 'GROUP')) return { names: [node.name], key: '' }
+  if (isComponent && hasStateLayer(node)) return 'state'
+  // A detached button or a hand-built row: a plain frame holding a state layer directly.
+  if (node.type === 'FRAME' && hasDirectStateLayer(node) && !isComponentPart(node)) return 'state'
+  if (hasTapReaction(node)) return 'prototype'
   return null
 }
 
@@ -218,29 +202,18 @@ function isWrapper(node: BaseNode | null): node is FrameNode {
 }
 
 async function collect(roots: readonly SceneNode[]): Promise<Found[]> {
-  const include = parsePatterns(settings.include)
-  const exclude = parsePatterns(settings.exclude)
   const found: Found[] = []
+  const anyComponentMarks = Object.keys(componentMarks).length > 0
 
   async function walk(node: SceneNode, insideInstance: boolean): Promise<void> {
     if (!node.visible) return
     if (node.getPluginData(KEY_OVERLAY)) return
 
-    if (!isWrapper(node) && node.type !== 'COMPONENT_SET' && node.type !== 'SECTION') {
+    if (!isWrapper(node)) {
       const mark = node.getPluginData(KEY_MARK)
-      let reason: Reason | null = null
-      if (mark === 'yes') reason = 'marked'
-      else if (mark !== 'no' && !isScreen(node)) {
-        // Order: a choice made for the whole component, then prototype taps, then the name patterns.
-        const identity = await identityOf(node)
-        const forComponent = identity && identity.key ? componentMarks[identity.key] : undefined
-        if (forComponent === 'yes') reason = 'component'
-        else if (forComponent !== 'no') {
-          if (hasTapReaction(node)) reason = 'prototype'
-          else if (identity && isTappableName(identity.names, include, exclude)) reason = 'name'
-        }
-      }
-      if (reason && node.absoluteBoundingBox) {
+      const reason: Reason | null = mark === 'yes' ? 'marked' : mark === 'no' ? null : await autoReason(node, anyComponentMarks)
+      const box = node.absoluteBoundingBox
+      if (reason && box && box.width > 0 && box.height > 0) {
         found.push({ node, reason, insideInstance, wrapper: isWrapper(node.parent) ? node.parent : null })
       }
     }
@@ -255,9 +228,9 @@ async function collect(roots: readonly SceneNode[]): Promise<Found[]> {
   return found
 }
 
-// The plugin only ever works on what the designer selected. The last selection is
-// remembered so the overlay does not vanish when they click away.
-let scopeIds: string[] = []
+// While targets are shown they stay pinned to the frame they were shown for, whatever the
+// designer clicks afterwards.
+let pinnedIds: string[] | null = null
 
 function currentSelection(): SceneNode[] {
   return figma.currentPage.selection.filter((n) => !n.getPluginData(KEY_OVERLAY))
@@ -269,19 +242,27 @@ function isOnCurrentPage(node: BaseNode): boolean {
   return p === figma.currentPage
 }
 
-async function scopeRoots(): Promise<SceneNode[]> {
-  const sel = currentSelection()
-  if (sel.length) {
-    scopeIds = sel.map((n) => n.id)
-    return sel
-  }
+async function nodesByIds(ids: string[]): Promise<SceneNode[]> {
   const nodes: SceneNode[] = []
-  for (const id of scopeIds) {
+  for (const id of ids) {
     const n = await figma.getNodeByIdAsync(id)
     if (n && !n.removed && n.type !== 'PAGE' && n.type !== 'DOCUMENT' && isOnCurrentPage(n)) nodes.push(n as SceneNode)
   }
   return nodes
 }
+
+async function scopeRoots(): Promise<SceneNode[]> {
+  return pinnedIds ? nodesByIds(pinnedIds) : currentSelection()
+}
+
+/** What Add / Remove containers act on: the current selection, else the frame targets are shown for. */
+async function actionRoots(): Promise<SceneNode[]> {
+  const sel = currentSelection()
+  if (sel.length) return sel
+  return pinnedIds ? nodesByIds(pinnedIds) : []
+}
+
+const namesOf = (roots: readonly SceneNode[]) => (roots.length ? `"${roots[0].name}"${roots.length > 1 ? ` and ${roots.length - 1} more` : ''}` : '')
 
 function rectOf(node: SceneNode): Rect {
   const b = node.absoluteBoundingBox as { x: number; y: number; width: number; height: number }
@@ -316,25 +297,10 @@ function contextOf(node: SceneNode): { group: string; screen?: Rect } {
 // Scan: resolve every target and describe it for the panel
 // ---------------------------------------------------------------------------
 
-interface Row {
-  id: string
-  name: string
-  reason: Reason
-  visual: string
-  target: string
-  min: number
-  status: Status
-  note: string
-  extends: string
-  wrapped: boolean
-  insideInstance: boolean
-}
-
 interface Scan {
   roots: SceneNode[]
   found: Found[]
   outs: TargetOut[]
-  rows: Row[]
 }
 
 /** The area whose layers compete for space with a selected layer: its main component, else its top-level frame. */
@@ -383,47 +349,31 @@ async function scan(): Promise<Scan> {
       visual: rectOf(f.node),
       min: minFor(f.node),
       fixed: f.wrapper && f.wrapper.absoluteBoundingBox ? rectOf(f.wrapper) : undefined,
-      clip: settings.clipToScreen ? ctx.screen : undefined,
+      clip: ctx.screen,
       group: ctx.group,
     }
   })
-  const allOuts = resolveTargets(inputs, settings.floor)
+  const allOuts = resolveTargets(inputs, FLOOR)
 
+  // Report what was selected, plus any tappable layer the selection sits inside
+  // (selecting a button's label should still show the button).
   const rootIds = new Set(roots.map((r) => r.id))
+  const ancestorIds = new Set<string>()
+  for (const r of roots) {
+    let p = r.parent
+    while (p) {
+      ancestorIds.add(p.id)
+      p = p.parent
+    }
+  }
   const found: Found[] = []
   const outs: TargetOut[] = []
-  const rows: Row[] = []
   all.forEach((f, i) => {
-    if (!isWithin(f.node, rootIds)) return
-    const o = allOuts[i]
-    const notes: string[] = []
-    if (o.status === 'reduced' || o.status === 'small') {
-      if (o.room) {
-        const what = o.room.axis === 'x' ? 'wide' : 'tall'
-        notes.push(`Boxed in: only ${fmt(o.room.available)} of ${fmt(o.room.needed)} ${what} fits${o.clipped ? ' before the screen edge' : ' between its neighbours'}.`)
-      }
-    } else if (o.shifted) {
-      notes.push('Shifted off-centre to make room.')
-    }
-    if (customSizeOf(f.node)) notes.push(`Custom size ${fmt(inputs[i].min)}.`)
-    const e = o.insets
+    if (!isWithin(f.node, rootIds) && !ancestorIds.has(f.node.id)) return
     found.push(f)
-    outs.push(o)
-    rows.push({
-      id: f.node.id,
-      name: f.node.name,
-      reason: f.reason,
-      visual: `${fmt(inputs[i].visual.w)}×${fmt(inputs[i].visual.h)}`,
-      target: `${fmt(o.effective.w)}×${fmt(o.effective.h)}`,
-      min: inputs[i].min,
-      status: o.status,
-      note: notes.join(' '),
-      extends: `left ${fmt(e.left)} · right ${fmt(e.right)} · top ${fmt(e.top)} · bottom ${fmt(e.bottom)}`,
-      wrapped: !!f.wrapper,
-      insideInstance: f.insideInstance,
-    })
+    outs.push(allOuts[i])
   })
-  return { roots, found, outs, rows }
+  return { roots, found, outs }
 }
 
 // ---------------------------------------------------------------------------
@@ -443,7 +393,12 @@ function removeOverlay(): void {
   // The reference covers an overlay left on a page the designer has since navigated away from.
   if (overlayRef && !overlayRef.removed) overlayRef.remove()
   overlayRef = null
-  figma.currentPage.findChildren((n) => n.getPluginData(KEY_OVERLAY) !== '').forEach((n) => n.remove())
+  figma.currentPage.findChildren((n) => n.getPluginData(KEY_OVERLAY) === SESSION).forEach((n) => n.remove())
+}
+
+/** Removes overlays this person left behind in an earlier run (for example after a crash). */
+function removeLeftoverOverlays(): void {
+  figma.currentPage.findChildren((n) => n.getPluginData(KEY_OVERLAY).indexOf(`${USER}:`) === 0).forEach((n) => n.remove())
 }
 
 function drawOverlay(s: Scan): void {
@@ -457,7 +412,7 @@ function drawOverlay(s: Scan): void {
 
   const frame = figma.createFrame()
   frame.name = 'Touch targets (overlay, removed when the plugin closes)'
-  frame.setPluginData(KEY_OVERLAY, '1')
+  frame.setPluginData(KEY_OVERLAY, SESSION)
   frame.fills = []
   frame.clipsContent = false
   figma.currentPage.appendChild(frame)
@@ -545,11 +500,22 @@ function setSizing(node: SceneNode, h: Sizing, v: Sizing): void {
   }
 }
 
-function applyContainers(found: Found[]): ApplyResult {
+function applyContainers(found: Found[], roots: readonly SceneNode[]): ApplyResult {
   const res: ApplyResult = { wrapped: 0, alreadyBigEnough: 0, insideInstance: 0, notPossible: 0, failed: 0 }
+  // Wrapping inside a main component changes every copy of it. Only do that when the
+  // designer selected the component (or something in it) on purpose.
+  const inMain = (n: BaseNode | null): boolean => {
+    for (let p = n; p; p = p.parent) if (p.type === 'COMPONENT') return true
+    return false
+  }
+  const mainSelected = roots.some((r) => inMain(r))
   for (const f of found) {
     const node = f.node
     if (f.wrapper) continue
+    if (!mainSelected && inMain(node.parent)) {
+      res.notPossible++
+      continue
+    }
     const min = minFor(node)
     if (!(min > 0) || (node.width >= min && node.height >= min)) {
       res.alreadyBigEnough++
@@ -605,8 +571,8 @@ function applyContainers(found: Found[]): ApplyResult {
       wrapper.appendChild(node)
       if (node.layoutPositioning !== 'AUTO') node.layoutPositioning = 'AUTO'
 
-      // The minimum is bound to the token, so the container follows the mode it sits in.
-      if (token.variable) {
+      // On auto the minimum is bound to the variable, so the container follows the mode it sits in.
+      if (settings.size === 'auto' && token.variable) {
         wrapper.setBoundVariable('minWidth', token.variable)
         wrapper.setBoundVariable('minHeight', token.variable)
       } else {
@@ -720,25 +686,25 @@ function removeContainers(roots: readonly SceneNode[]): RemoveResult {
 }
 
 // ---------------------------------------------------------------------------
-// Marking, modes, demo
+// Marking
 // ---------------------------------------------------------------------------
 
 async function markSelection(value: 'yes' | 'no' | '', wholeComponent: boolean): Promise<string> {
   const sel = currentSelection()
-  if (!sel.length) return 'Select one or more layers first.'
-  const what = value === 'yes' ? 'tappable' : value === 'no' ? 'not tappable' : 'automatic'
+  if (!sel.length) return 'Select a layer first.'
+  const what = value === 'yes' ? 'tappable' : value === 'no' ? 'not tappable' : 'back to automatic'
 
   if (wholeComponent) {
     // Remember the choice for the component itself, so every copy in this file follows it.
     const names: string[] = []
     for (const n of sel) {
-      const identity = await identityOf(n)
-      if (!identity || !identity.key) continue
-      if (value) componentMarks[identity.key] = value
-      else delete componentMarks[identity.key]
-      if (names.indexOf(identity.names[0]) < 0) names.push(identity.names[0])
+      const c = await componentOf(n)
+      if (!c) continue
+      if (value) componentMarks[c.key] = value
+      else delete componentMarks[c.key]
+      if (names.indexOf(c.name) < 0) names.push(c.name)
     }
-    if (!names.length) return 'None of the selected layers is a component instance.'
+    if (!names.length) return 'The selected layer is not a component.'
     figma.root.setPluginData(KEY_COMPONENTS, JSON.stringify(componentMarks))
     return `Every "${names.join('", "')}" in this file is now ${what}.`
   }
@@ -752,232 +718,8 @@ async function markSelection(value: 'yes' | 'no' | '', wholeComponent: boolean):
       // Some layers inside instances cannot be written to.
     }
   }
-  return `${done} layer${done === 1 ? '' : 's'} set to ${what}.`
-}
-
-function setCustomSize(value: number): string {
-  const sel = currentSelection()
-  if (!sel.length) return 'Select one or more layers first.'
-  let done = 0
-  for (const n of sel) {
-    try {
-      n.setPluginData(KEY_SIZE, value > 0 ? String(value) : '')
-      done++
-    } catch (e) {
-      // Some layers inside instances cannot be written to.
-    }
-  }
-  return value > 0
-    ? `Target size ${fmt(value)} set on ${done} layer${done === 1 ? '' : 's'}.`
-    : `${done} layer${done === 1 ? '' : 's'} back to the token size.`
-}
-
-function setMode(modeId: string): string {
-  if (!token.collection) return 'No token collection found.'
-  const collection = token.collection
-  const sel = currentSelection()
-  if (!sel.length) return 'Select a frame first. The mode is set on what you select.'
-  let done = 0
-  for (const t of sel) {
-    if (!('setExplicitVariableModeForCollection' in t)) continue
-    try {
-      if (modeId === 'auto') t.clearExplicitVariableModeForCollection(collection)
-      else t.setExplicitVariableModeForCollection(collection, modeId)
-      done++
-    } catch (e) {
-      // skip layers that cannot carry a mode
-    }
-  }
-  const mode = collection.modes.find((m) => m.modeId === modeId)
-  const label = modeId === 'auto' ? 'Auto' : mode ? mode.name : modeId
-  return done
-    ? `Mode "${label}" set on ${done} selected layer${done === 1 ? '' : 's'}.`
-    : 'The selected layers cannot carry a mode. Select a frame.'
-}
-
-const solid = (r: number, g: number, b: number): SolidPaint => ({ type: 'SOLID', color: { r, g, b } })
-
-/** Makes an auto-layout frame hug its content on both axes, whatever Figma's default is. */
-function hug(frame: FrameNode | ComponentNode): void {
-  frame.primaryAxisSizingMode = 'AUTO'
-  frame.counterAxisSizingMode = 'AUTO'
-}
-
-async function insertDemo(): Promise<string> {
-  let font = true
-  try {
-    await figma.loadFontAsync({ family: 'Inter', style: 'Medium' })
-  } catch (e) {
-    font = false
-  }
-  const origin = figma.viewport.center
-
-  // Components
-  const iconButton = figma.createComponent()
-  iconButton.name = 'Icon button'
-  iconButton.resize(24, 24)
-  iconButton.cornerRadius = 12
-  iconButton.fills = [solid(0.16, 0.18, 0.22)]
-  const glyph = figma.createRectangle()
-  glyph.name = 'glyph'
-  glyph.resize(10, 10)
-  glyph.cornerRadius = 2
-  glyph.fills = [solid(1, 1, 1)]
-  iconButton.appendChild(glyph)
-  glyph.x = 7
-  glyph.y = 7
-  glyph.constraints = { horizontal: 'SCALE', vertical: 'SCALE' }
-
-  const chip = figma.createComponent()
-  chip.name = 'Chip'
-  chip.layoutMode = 'HORIZONTAL'
-  hug(chip)
-  chip.counterAxisAlignItems = 'CENTER'
-  chip.itemSpacing = 6
-  chip.paddingLeft = 12
-  chip.paddingRight = 6
-  chip.paddingTop = 6
-  chip.paddingBottom = 6
-  chip.cornerRadius = 16
-  chip.fills = [solid(0.93, 0.94, 0.96)]
-  if (font) {
-    const t = figma.createText()
-    t.fontName = { family: 'Inter', style: 'Medium' }
-    t.characters = 'Receipt.pdf'
-    t.fontSize = 13
-    t.fills = [solid(0.16, 0.18, 0.22)]
-    chip.appendChild(t)
-  }
-  const chipRemove = iconButton.createInstance()
-  chipRemove.name = 'Icon button'
-  chipRemove.resize(16, 16)
-  chip.appendChild(chipRemove)
-
-  const button = figma.createComponent()
-  button.name = 'Button'
-  button.layoutMode = 'HORIZONTAL'
-  hug(button)
-  button.primaryAxisAlignItems = 'CENTER'
-  button.counterAxisAlignItems = 'CENTER'
-  button.paddingLeft = 16
-  button.paddingRight = 16
-  button.paddingTop = 8
-  button.paddingBottom = 8
-  button.cornerRadius = 16
-  button.fills = [solid(0.15, 0.39, 0.92)]
-  if (font) {
-    const t = figma.createText()
-    t.fontName = { family: 'Inter', style: 'Medium' }
-    t.characters = 'Send'
-    t.fontSize = 13
-    t.fills = [solid(1, 1, 1)]
-    button.appendChild(t)
-  } else {
-    button.resize(64, 32)
-  }
-
-  const parts = figma.createFrame()
-  parts.name = 'Demo · components'
-  parts.layoutMode = 'HORIZONTAL'
-  hug(parts)
-  parts.itemSpacing = 24
-  parts.paddingLeft = parts.paddingRight = parts.paddingTop = parts.paddingBottom = 24
-  parts.counterAxisAlignItems = 'CENTER'
-  parts.fills = [solid(0.97, 0.97, 0.98)]
-  parts.appendChild(iconButton)
-  parts.appendChild(chip)
-  parts.appendChild(button)
-
-  // Screen
-  const screen = figma.createFrame()
-  screen.name = 'Demo · chat composer'
-  screen.resize(390, 560)
-  screen.fills = [solid(1, 1, 1)]
-  screen.layoutMode = 'VERTICAL'
-  screen.primaryAxisSizingMode = 'FIXED'
-  screen.counterAxisSizingMode = 'FIXED'
-  screen.itemSpacing = 20
-  screen.paddingLeft = screen.paddingRight = 16
-  screen.paddingTop = screen.paddingBottom = 24
-
-  // Close button hugging the top-right corner of the screen
-  const header = figma.createFrame()
-  header.name = 'Header'
-  header.layoutMode = 'HORIZONTAL'
-  header.primaryAxisAlignItems = 'MAX'
-  header.fills = []
-  screen.appendChild(header)
-  header.layoutSizingHorizontal = 'FILL'
-  header.layoutSizingVertical = 'HUG'
-  header.appendChild(iconButton.createInstance())
-
-  // Attachment thumbnail with two small actions packed in its corner
-  const attachment = figma.createFrame()
-  attachment.name = 'Attachment'
-  attachment.resize(112, 112)
-  attachment.cornerRadius = 12
-  attachment.clipsContent = false
-  attachment.fills = [solid(0.82, 0.86, 0.92)]
-  screen.appendChild(attachment)
-  const actions = figma.createFrame()
-  actions.name = 'Actions'
-  actions.layoutMode = 'HORIZONTAL'
-  hug(actions)
-  actions.itemSpacing = 4
-  actions.fills = []
-  actions.clipsContent = false
-  attachment.appendChild(actions)
-  for (const label of ['Icon button / edit', 'Icon button / delete']) {
-    const i = iconButton.createInstance()
-    i.name = label
-    i.resize(20, 20)
-    actions.appendChild(i)
-  }
-  actions.x = 112 - 6 - actions.width
-  actions.y = 6
-  actions.constraints = { horizontal: 'MAX', vertical: 'MIN' }
-
-  // Chips: the remove button lives inside the Chip component
-  const chips = figma.createFrame()
-  chips.name = 'Chips'
-  chips.layoutMode = 'HORIZONTAL'
-  hug(chips)
-  chips.itemSpacing = 8
-  chips.fills = []
-  chips.clipsContent = false
-  screen.appendChild(chips)
-  chips.appendChild(chip.createInstance())
-  chips.appendChild(chip.createInstance())
-
-  // Toolbar: three icons, then a Send button pushed to the right
-  const toolbar = figma.createFrame()
-  toolbar.name = 'Toolbar'
-  toolbar.layoutMode = 'HORIZONTAL'
-  toolbar.itemSpacing = 8
-  toolbar.counterAxisAlignItems = 'CENTER'
-  toolbar.fills = []
-  toolbar.clipsContent = false
-  screen.appendChild(toolbar)
-  toolbar.layoutSizingHorizontal = 'FILL'
-  toolbar.layoutSizingVertical = 'HUG'
-  for (let n = 0; n < 3; n++) toolbar.appendChild(iconButton.createInstance())
-  const spacer = figma.createFrame()
-  spacer.name = 'Spacer'
-  spacer.fills = []
-  spacer.resize(8, 1)
-  toolbar.appendChild(spacer)
-  spacer.layoutSizingHorizontal = 'FILL'
-  toolbar.appendChild(button.createInstance())
-
-  figma.currentPage.appendChild(screen)
-  figma.currentPage.appendChild(parts)
-  screen.x = Math.round(origin.x - 195)
-  screen.y = Math.round(origin.y - 280)
-  parts.x = screen.x + 390 + 80
-  parts.y = screen.y
-  figma.currentPage.selection = [screen]
-  figma.viewport.scrollAndZoomIntoView([screen, parts])
-  return 'Demo added. The screen is selected: press "Show targets".'
+  if (!done) return 'Figma did not allow a change on this layer.'
+  return `${done} layer${done === 1 ? ' is' : 's are'} now ${what}.`
 }
 
 // ---------------------------------------------------------------------------
@@ -987,139 +729,175 @@ async function insertDemo(): Promise<string> {
 let overlayOn = false
 let lastDrawn = ''
 
-async function refresh(message?: string): Promise<void> {
-  const s = await scan()
-  if (overlayOn) {
-    // Redraw only when something really changed. Drawing itself fires change events,
-    // and this check is what stops those from looping.
-    const print = s.outs.map((o) => `${o.id}:${o.effective.x},${o.effective.y},${o.effective.w},${o.effective.h},${o.status}`).join('|')
-    if (print !== lastDrawn || !overlayRef || overlayRef.removed) {
-      drawOverlay(s)
-      lastDrawn = print
-    }
-  }
-  const count = (st: Status) => s.rows.filter((r) => r.status === st).length
+type Verdict = 'tappable' | 'not tappable'
+
+/** What the panel needs to know about the selected layer. */
+async function selectedState() {
   const sel = currentSelection()
-  figma.ui.postMessage({
-    type: 'state',
-    settings,
-    message: message || '',
-    overlayOn,
-    scope: s.roots.length ? s.roots[0].name + (s.roots.length > 1 ? ` + ${s.roots.length - 1} more` : '') : '',
-    token: {
-      source: token.source,
-      name: token.variable ? token.variable.name : '',
-      collection: token.collection ? token.collection.name : '',
-      modes: token.collection ? token.collection.modes.map((m) => ({ id: m.modeId, name: m.name })) : [],
-    },
-    summary: {
-      total: s.rows.length,
-      ok: count('ok'),
-      reduced: count('reduced'),
-      small: count('small'),
-      containers: s.rows.filter((r) => r.wrapped).length,
-    },
-    selected: {
-      count: sel.length,
-      customSize: sel.length ? customSizeOf(sel[0]) : 0,
-      hasComponent: sel.some((n) => n.type === 'INSTANCE' || n.type === 'COMPONENT'),
-    },
-    rows: s.rows,
-  })
+  const first = sel[0]
+  const state = {
+    count: sel.length,
+    mark: first ? first.getPluginData(KEY_MARK) : '',
+    /** What the plugin decides on its own, before any choice made for this one layer. */
+    auto: 'not tappable' as Verdict,
+    isComponent: false,
+    componentMark: '',
+    /** What the plugin decides for the component with no choice made at all. */
+    componentAuto: 'not tappable' as Verdict,
+  }
+  if (!first) return state
+  state.auto = (await autoReason(first, Object.keys(componentMarks).length > 0)) ? 'tappable' : 'not tappable'
+  const c = await componentOf(first)
+  if (c) {
+    state.isComponent = true
+    state.componentMark = componentMarks[c.key] || ''
+    state.componentAuto = (await autoReason(first, false)) ? 'tappable' : 'not tappable'
+  }
+  return state
 }
 
-function cleanSettings(input: Partial<Settings>): Settings {
-  const next = { ...settings, ...input }
-  // An emptied number field arrives as 0 or NaN: keep the last good value instead of switching checks off.
-  if (!(next.manualSize > 0)) next.manualSize = settings.manualSize
-  if (!(next.floor >= 0)) next.floor = settings.floor
-  return next
+/** `message` undefined keeps whatever the panel is showing; a string replaces it. */
+async function refresh(message?: string): Promise<Scan | null> {
+  loadComponentMarks() // re-read each time: undo or a teammate may have changed it
+  // Scanning is only needed while targets are on screen. The rest of the panel is cheap.
+  let s: Scan | null = null
+  if (overlayOn) {
+    s = await scan()
+    if (!s.roots.length) {
+      // The frame the targets were shown for is gone (deleted, cut, or on another page).
+      overlayOn = false
+      pinnedIds = null
+      removeOverlay()
+      message = 'That frame is gone, so its targets were hidden.'
+      s = null
+    } else {
+      // Redraw only when something really changed. Drawing itself fires change events,
+      // and this check is what stops those from looping.
+      const print = s.outs.map((o) => `${o.id}:${o.effective.x},${o.effective.y},${o.effective.w},${o.effective.h},${o.status}`).join('|')
+      if (print !== lastDrawn || !overlayRef || overlayRef.removed) {
+        drawOverlay(s)
+        lastDrawn = print
+      } else if (overlayRef.parent && overlayRef.parent.children[overlayRef.parent.children.length - 1] !== overlayRef) {
+        // Something was brought in front of the targets: lift them back on top.
+        overlayRef.parent.appendChild(overlayRef)
+      }
+    }
+  }
+
+  // The size "auto" stands for right now: the variable where the frame sits, else the fallback.
+  let autoSize = FALLBACK_SIZE
+  const anchor = (s && s.roots[0]) || currentSelection()[0]
+  if (token.variable && anchor) {
+    try {
+      const v = token.variable.resolveForConsumer(anchor).value
+      if (typeof v === 'number' && v > 0) autoSize = v
+    } catch (e) {
+      // keep the fallback
+    }
+  }
+
+  figma.ui.postMessage({
+    type: 'tt:state',
+    message: message === undefined ? null : message,
+    overlayOn,
+    size: { choice: settings.size, auto: autoSize, fromVariable: token.variable ? token.variable.name : '', presets: PRESETS },
+    selected: await selectedState(),
+  })
+  return s
 }
 
 async function handle(msg: { type: string; [k: string]: unknown }): Promise<void> {
   switch (msg.type) {
-    case 'init': {
+    case 'tt:init': {
       const saved = (await figma.clientStorage.getAsync(SETTINGS_KEY)) as Partial<Settings> | undefined
-      settings = cleanSettings({ ...DEFAULTS, ...(saved || {}) })
-      loadComponentMarks()
-      removeOverlay() // one left behind by a crash
-      await refresh()
+      const size = saved ? saved.size : undefined
+      settings = { size: size === 'ios' || size === 'android' ? size : 'auto' }
+      removeLeftoverOverlays()
+      await findToken(true)
+      await refresh('')
       break
     }
-    case 'settings': {
-      settings = cleanSettings(msg.settings as Partial<Settings>)
+    case 'tt:size': {
+      const v = msg.value
+      settings = { size: v === 'ios' || v === 'android' ? v : 'auto' }
       await figma.clientStorage.setAsync(SETTINGS_KEY, settings)
-      await findToken(true)
-      await refresh('Settings saved.')
-      break
-    }
-    case 'scan': {
-      await findToken(true)
-      await refresh()
-      break
-    }
-    case 'selection':
-    case 'live': {
-      await refresh()
-      break
-    }
-    case 'overlay': {
-      overlayOn = !overlayOn
       lastDrawn = ''
-      if (!overlayOn) removeOverlay()
+      await refresh('')
+      break
+    }
+    case 'tt:selection':
+    case 'tt:live': {
       await refresh()
       break
     }
-    case 'apply': {
-      await findToken(true)
-      const roots = await scopeRoots()
-      if (!roots.length) {
-        await refresh('Select a frame first. Containers are only added inside what you select.')
+    case 'tt:selected': {
+      // Targets are pinned: only the "selected layer" part of the panel changes.
+      figma.ui.postMessage({ type: 'tt:selected', selected: await selectedState() })
+      break
+    }
+    case 'tt:overlay': {
+      if (overlayOn) {
+        overlayOn = false
+        pinnedIds = null
+        removeOverlay()
+        await refresh('')
         break
       }
-      const r = applyContainers(await collect(roots))
+      // The variable may have been added since the last look.
+      if (token.source === 'none') await findToken(true)
+      const roots = currentSelection()
+      if (!roots.length) {
+        await refresh('Select a frame first.')
+        break
+      }
+      // Pin: from here on the targets stay on this frame until Hide is pressed.
+      pinnedIds = roots.map((r) => r.id)
+      overlayOn = true
+      lastDrawn = ''
+      try {
+        const s = await refresh('')
+        if (s && !s.found.length) figma.ui.postMessage({ type: 'tt:note', message: `Nothing tappable found in ${namesOf(roots)}.` })
+      } catch (e) {
+        // Never leave the panel saying Show while targets are half on.
+        overlayOn = false
+        pinnedIds = null
+        removeOverlay()
+        throw e
+      }
+      break
+    }
+    case 'tt:apply': {
+      await findToken(true)
+      const roots = await actionRoots()
+      if (!roots.length) {
+        await refresh('Select a frame first.')
+        break
+      }
+      loadComponentMarks()
+      const r = applyContainers(await collect(roots), roots)
       figma.commitUndo()
-      const parts = [`${r.wrapped} container${r.wrapped === 1 ? '' : 's'} added.`]
-      if (r.insideInstance) parts.push(`${r.insideInstance} left as they are: inside a component instance.`)
-      if (r.notPossible) parts.push(`${r.notPossible} left as they are: rotated, in a grid, or a main component.`)
+      const parts = [`${r.wrapped} container${r.wrapped === 1 ? '' : 's'} added in ${namesOf(roots)}.`]
+      if (r.insideInstance) parts.push(`${r.insideInstance} skipped: inside a component.`)
+      if (r.notPossible) parts.push(`${r.notPossible} skipped: rotated, in a grid, or part of a main component.`)
       if (r.failed) parts.push(`${r.failed} could not be wrapped and were put back.`)
       await refresh(parts.join(' '))
       break
     }
-    case 'remove': {
-      const roots = await scopeRoots()
+    case 'tt:remove': {
+      const roots = await actionRoots()
+      if (!roots.length) {
+        await refresh('Select a frame first.')
+        break
+      }
       const r = removeContainers(roots)
       figma.commitUndo()
-      const parts = [`${r.removed} container${r.removed === 1 ? '' : 's'} removed.`]
+      const parts = [`${r.removed} container${r.removed === 1 ? '' : 's'} removed from ${namesOf(roots)}.`]
       if (r.kept) parts.push(`${r.kept} kept: they hold more than one layer now.`)
       await refresh(parts.join(' '))
       break
     }
-    case 'mark': {
+    case 'tt:mark': {
       await refresh(await markSelection(msg.value as 'yes' | 'no' | '', msg.component === true))
-      break
-    }
-    case 'size': {
-      await refresh(setCustomSize(Number(msg.value)))
-      break
-    }
-    case 'create-tokens': {
-      await refresh(await createTokens())
-      break
-    }
-    case 'mode': {
-      await refresh(setMode(String(msg.modeId)))
-      break
-    }
-    case 'demo': {
-      const m = await insertDemo()
-      figma.commitUndo()
-      await refresh(m)
-      break
-    }
-    case 'select': {
-      const node = await figma.getNodeByIdAsync(String(msg.id))
-      if (node && node.type !== 'PAGE' && node.type !== 'DOCUMENT') figma.viewport.scrollAndZoomIntoView([node as SceneNode])
       break
     }
   }
@@ -1133,9 +911,9 @@ function enqueue(msg: { type: string; [k: string]: unknown }): void {
     try {
       await handle(msg)
     } catch (e) {
-      figma.ui.postMessage({ type: 'error', message: e instanceof Error ? e.message : String(e) })
+      figma.ui.postMessage({ type: 'tt:error', message: e instanceof Error ? e.message : String(e) })
       try {
-        await refresh()
+        await refresh() // keeps the error on screen
       } catch (e2) {
         /* the error message is already shown */
       }
@@ -1143,24 +921,27 @@ function enqueue(msg: { type: string; [k: string]: unknown }): void {
   })
 }
 
-figma.showUI(__html__, { width: 320, height: 520, themeColors: true })
+figma.showUI(__html__, { width: 280, height: 300, themeColors: true })
 
 figma.ui.onmessage = (msg: { type: string; [k: string]: unknown }) => enqueue(msg)
 
 let selectionTimer: number | undefined
 figma.on('selectionchange', () => {
-  if (!currentSelection().length) return // keep showing the last selection
   if (selectionTimer !== undefined) clearTimeout(selectionTimer)
-  selectionTimer = setTimeout(() => enqueue({ type: 'selection' }), 200) as unknown as number
+  // Targets are pinned and do not follow the selection: only the two pickers need updating.
+  selectionTimer = setTimeout(() => enqueue({ type: 'tt:selected' }), 200) as unknown as number
 })
 
 // While targets are shown, keep them in step with the design: swapping, moving or
 // resizing a layer redraws them shortly after.
 let liveTimer: number | undefined
 function onNodeChange(): void {
-  if (!overlayOn) return
   if (liveTimer !== undefined) clearTimeout(liveTimer)
-  liveTimer = setTimeout(() => enqueue({ type: 'live' }), 350) as unknown as number
+  liveTimer = setTimeout(() => {
+    if (overlayOn) enqueue({ type: 'tt:live' })
+    // Undo can bring back targets that were already hidden: clear them away again.
+    else removeOverlay()
+  }, 350) as unknown as number
 }
 let watchedPage: PageNode | null = null
 function watchCurrentPage(): void {
@@ -1172,11 +953,11 @@ watchCurrentPage()
 
 figma.on('currentpagechange', () => {
   overlayOn = false
+  pinnedIds = null
   lastDrawn = ''
   removeOverlay()
-  scopeIds = []
   watchCurrentPage()
-  enqueue({ type: 'selection' })
+  enqueue({ type: 'tt:selection' })
 })
 
 figma.on('close', () => {

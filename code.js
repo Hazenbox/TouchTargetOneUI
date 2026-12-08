@@ -21,33 +21,20 @@
   var EPS = 0.01;
   var right = (r) => r.x + r.w;
   var bottom = (r) => r.y + r.h;
-  function words(name) {
-    return name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  function isStateLayerName(name) {
+    return name.toLowerCase().replace(/[^a-z0-9]/g, "").indexOf("statelayer") >= 0;
   }
-  function matchesPattern(name, pattern) {
-    const n = words(name);
-    const p = words(pattern);
-    if (p.length === 0) return false;
-    for (let i = 0; i + p.length <= n.length; i++) {
-      let hit = true;
-      for (let j = 0; j < p.length; j++) {
-        if (n[i + j] !== p[j]) {
-          hit = false;
-          break;
-        }
-      }
-      if (hit) return true;
+  function hasStateLayer(node) {
+    const stack = (node.children || []).slice();
+    while (stack.length) {
+      const n = stack.pop();
+      if (isStateLayerName(n.name)) return true;
+      if (n.type !== "INSTANCE" && n.type !== "SLOT" && n.children) for (const c of n.children) stack.push(c);
     }
     return false;
   }
-  function parsePatterns(text) {
-    return text.split(/[,\n]/).map((s) => s.trim()).filter(Boolean);
-  }
-  function isTappableName(names, include, exclude) {
-    const last = (n) => n.split("/").pop() || n;
-    const included = names.some((n) => include.some((p) => matchesPattern(n, p)));
-    const excluded = names.some((n) => exclude.some((p) => matchesPattern(last(n), p)));
-    return included && !excluded;
+  function hasDirectStateLayer(node) {
+    return (node.children || []).some((c) => isStateLayerName(c.name));
   }
   function contains(outer, inner) {
     return inner.x >= outer.x - EPS && inner.y >= outer.y - EPS && right(inner) <= right(outer) + EPS && bottom(inner) <= bottom(outer) + EPS;
@@ -211,26 +198,23 @@
   var KEY_OVERLAY = "tt-overlay";
   var KEY_WRAPPER = "tt-wrapper";
   var KEY_MARK = "tt-mark";
-  var KEY_SIZE = "tt-size";
   var KEY_COMPONENTS = "tt-components";
   var SETTINGS_KEY = "touch-target-settings-v1";
-  var DEFAULTS = {
-    variableName: "touchTarget/min",
-    manualSize: 44,
-    floor: 24,
-    include: "button, icon button, checkbox, radio, switch, toggle, chip, tab, link, fab",
-    exclude: "group, bar, list, set, container, label, content, preview, card, banner",
-    matchLayerNames: false,
-    clipToScreen: true
-  };
+  var DEFAULTS = { size: "auto" };
+  var VARIABLE_NAME = "touchTarget/min";
+  var PRESETS = { ios: 44, android: 40 };
+  var FALLBACK_SIZE = 44;
+  var FLOOR = 24;
   var settings = __spreadValues({}, DEFAULTS);
+  var USER = figma.currentUser && figma.currentUser.id ? figma.currentUser.id : "anon";
+  var SESSION = `${USER}:${Date.now()}`;
   var token = { variable: null, collection: null, source: "none", lookedUp: "" };
   var norm = (name) => name.toLowerCase().replace(/[^a-z0-9]/g, "");
   function pickByName(list, wanted) {
     return list.find((v) => norm(v.name) === wanted) || list.find((v) => norm(v.name).endsWith(wanted));
   }
   async function findToken(force) {
-    const wanted = norm(settings.variableName);
+    const wanted = norm(VARIABLE_NAME);
     if (!force && token.lookedUp === wanted) return token;
     token = { variable: null, collection: null, source: "none", lookedUp: wanted };
     if (!wanted) return token;
@@ -258,47 +242,16 @@
     }
     return token;
   }
-  function customSizeOf(node) {
-    const v = Number(node.getPluginData(KEY_SIZE));
-    return v > 0 ? v : 0;
-  }
   function minFor(node) {
-    const custom = customSizeOf(node);
-    if (custom) return custom;
+    if (settings.size !== "auto") return PRESETS[settings.size];
     if (token.variable) {
       try {
         const v = token.variable.resolveForConsumer(node).value;
-        if (typeof v === "number") return v;
+        if (typeof v === "number" && v > 0) return v;
       } catch (e) {
       }
     }
-    return settings.manualSize;
-  }
-  async function createTokens() {
-    const name = settings.variableName.trim() || DEFAULTS.variableName;
-    const existing = await findToken(true);
-    if (existing.variable) return `"${name}" already exists, so nothing was created.`;
-    const collection = figma.variables.createVariableCollection("Touch target");
-    const variable = figma.variables.createVariable(name, collection, "FLOAT");
-    variable.scopes = ["WIDTH_HEIGHT"];
-    variable.description = "Minimum touch target. Read by the Touch Targets plugin.";
-    const first = collection.modes[0].modeId;
-    collection.renameMode(first, "iOS");
-    variable.setValueForMode(first, 44);
-    const skipped = [];
-    for (const [modeName, value] of [
-      ["Android", 48],
-      ["Relaxed", 32]
-    ]) {
-      try {
-        const id = collection.addMode(modeName);
-        variable.setValueForMode(id, value);
-      } catch (e) {
-        skipped.push(modeName);
-      }
-    }
-    await findToken(true);
-    return skipped.length ? `Created "${name}" with the iOS mode only. This plan did not allow: ${skipped.join(", ")}.` : `Created "${name}" with modes iOS 44, Android 48 and Relaxed 32.`;
+    return FALLBACK_SIZE;
   }
   function hasInstanceAncestor(node) {
     let p = node.parent;
@@ -317,7 +270,7 @@
   }
   function isScreen(node) {
     const p = node.parent;
-    return !!p && (p.type === "PAGE" || p.type === "SECTION") && node.width >= 320 && node.height >= 480;
+    return node.type === "FRAME" && !!p && (p.type === "PAGE" || p.type === "SECTION") && node.width >= 320 && node.height >= 480;
   }
   var componentMarks = {};
   function loadComponentMarks() {
@@ -327,44 +280,56 @@
       componentMarks = {};
     }
   }
-  async function identityOf(node) {
-    if (node.type === "INSTANCE") {
-      const main = await node.getMainComponentAsync();
-      if (!main) return { names: [node.name], key: "" };
+  async function componentOf(node) {
+    try {
+      let main = null;
+      if (node.type === "INSTANCE") main = await node.getMainComponentAsync();
+      else if (node.type === "COMPONENT") main = node;
+      if (!main) return null;
       const set = main.parent && main.parent.type === "COMPONENT_SET" ? main.parent : null;
-      return { names: [set ? set.name : main.name], key: set ? set.key : main.key };
+      return set ? { key: set.key, name: set.name } : { key: main.key, name: main.name };
+    } catch (e) {
+      return null;
     }
-    if (node.type === "COMPONENT") {
-      const set = node.parent && node.parent.type === "COMPONENT_SET" ? node.parent : null;
-      return { names: [set ? set.name : node.name], key: set ? set.key : node.key };
+  }
+  function isComponentPart(node) {
+    let p = node.parent;
+    while (p) {
+      if (p.type === "SLOT") return false;
+      if (p.type === "INSTANCE" || p.type === "COMPONENT") return true;
+      p = p.parent;
     }
-    if (settings.matchLayerNames && (node.type === "FRAME" || node.type === "GROUP")) return { names: [node.name], key: "" };
+    return false;
+  }
+  async function autoReason(node, anyComponentMarks) {
+    if (node.type === "COMPONENT_SET" || node.type === "SECTION" || isScreen(node)) return null;
+    const isComponent = node.type === "INSTANCE" || node.type === "COMPONENT";
+    if (node.type !== "COMPONENT" && isStateLayerName(node.name)) return null;
+    if (isComponent && anyComponentMarks) {
+      const c = await componentOf(node);
+      const forComponent = c ? componentMarks[c.key] : void 0;
+      if (forComponent === "yes") return "component";
+      if (forComponent === "no") return null;
+    }
+    if (isComponent && hasStateLayer(node)) return "state";
+    if (node.type === "FRAME" && hasDirectStateLayer(node) && !isComponentPart(node)) return "state";
+    if (hasTapReaction(node)) return "prototype";
     return null;
   }
   function isWrapper(node) {
     return !!node && node.type === "FRAME" && node.getPluginData(KEY_WRAPPER) !== "";
   }
   async function collect(roots) {
-    const include = parsePatterns(settings.include);
-    const exclude = parsePatterns(settings.exclude);
     const found = [];
+    const anyComponentMarks = Object.keys(componentMarks).length > 0;
     async function walk(node, insideInstance) {
       if (!node.visible) return;
       if (node.getPluginData(KEY_OVERLAY)) return;
-      if (!isWrapper(node) && node.type !== "COMPONENT_SET" && node.type !== "SECTION") {
+      if (!isWrapper(node)) {
         const mark = node.getPluginData(KEY_MARK);
-        let reason = null;
-        if (mark === "yes") reason = "marked";
-        else if (mark !== "no" && !isScreen(node)) {
-          const identity = await identityOf(node);
-          const forComponent = identity && identity.key ? componentMarks[identity.key] : void 0;
-          if (forComponent === "yes") reason = "component";
-          else if (forComponent !== "no") {
-            if (hasTapReaction(node)) reason = "prototype";
-            else if (identity && isTappableName(identity.names, include, exclude)) reason = "name";
-          }
-        }
-        if (reason && node.absoluteBoundingBox) {
+        const reason = mark === "yes" ? "marked" : mark === "no" ? null : await autoReason(node, anyComponentMarks);
+        const box = node.absoluteBoundingBox;
+        if (reason && box && box.width > 0 && box.height > 0) {
           found.push({ node, reason, insideInstance, wrapper: isWrapper(node.parent) ? node.parent : null });
         }
       }
@@ -376,7 +341,7 @@
     for (const root of roots) await walk(root, hasInstanceAncestor(root));
     return found;
   }
-  var scopeIds = [];
+  var pinnedIds = null;
   function currentSelection() {
     return figma.currentPage.selection.filter((n) => !n.getPluginData(KEY_OVERLAY));
   }
@@ -385,19 +350,23 @@
     while (p && p.type !== "PAGE") p = p.parent;
     return p === figma.currentPage;
   }
-  async function scopeRoots() {
-    const sel = currentSelection();
-    if (sel.length) {
-      scopeIds = sel.map((n) => n.id);
-      return sel;
-    }
+  async function nodesByIds(ids) {
     const nodes = [];
-    for (const id of scopeIds) {
+    for (const id of ids) {
       const n = await figma.getNodeByIdAsync(id);
       if (n && !n.removed && n.type !== "PAGE" && n.type !== "DOCUMENT" && isOnCurrentPage(n)) nodes.push(n);
     }
     return nodes;
   }
+  async function scopeRoots() {
+    return pinnedIds ? nodesByIds(pinnedIds) : currentSelection();
+  }
+  async function actionRoots() {
+    const sel = currentSelection();
+    if (sel.length) return sel;
+    return pinnedIds ? nodesByIds(pinnedIds) : [];
+  }
+  var namesOf = (roots) => roots.length ? `"${roots[0].name}"${roots.length > 1 ? ` and ${roots.length - 1} more` : ""}` : "";
   function rectOf(node) {
     const b = node.absoluteBoundingBox;
     return { x: b.x, y: b.y, w: b.width, h: b.height };
@@ -460,46 +429,28 @@
         visual: rectOf(f.node),
         min: minFor(f.node),
         fixed: f.wrapper && f.wrapper.absoluteBoundingBox ? rectOf(f.wrapper) : void 0,
-        clip: settings.clipToScreen ? ctx.screen : void 0,
+        clip: ctx.screen,
         group: ctx.group
       };
     });
-    const allOuts = resolveTargets(inputs, settings.floor);
+    const allOuts = resolveTargets(inputs, FLOOR);
     const rootIds = new Set(roots.map((r) => r.id));
+    const ancestorIds = /* @__PURE__ */ new Set();
+    for (const r of roots) {
+      let p = r.parent;
+      while (p) {
+        ancestorIds.add(p.id);
+        p = p.parent;
+      }
+    }
     const found = [];
     const outs = [];
-    const rows = [];
     all.forEach((f, i) => {
-      if (!isWithin(f.node, rootIds)) return;
-      const o = allOuts[i];
-      const notes = [];
-      if (o.status === "reduced" || o.status === "small") {
-        if (o.room) {
-          const what = o.room.axis === "x" ? "wide" : "tall";
-          notes.push(`Boxed in: only ${fmt(o.room.available)} of ${fmt(o.room.needed)} ${what} fits${o.clipped ? " before the screen edge" : " between its neighbours"}.`);
-        }
-      } else if (o.shifted) {
-        notes.push("Shifted off-centre to make room.");
-      }
-      if (customSizeOf(f.node)) notes.push(`Custom size ${fmt(inputs[i].min)}.`);
-      const e = o.insets;
+      if (!isWithin(f.node, rootIds) && !ancestorIds.has(f.node.id)) return;
       found.push(f);
-      outs.push(o);
-      rows.push({
-        id: f.node.id,
-        name: f.node.name,
-        reason: f.reason,
-        visual: `${fmt(inputs[i].visual.w)}\xD7${fmt(inputs[i].visual.h)}`,
-        target: `${fmt(o.effective.w)}\xD7${fmt(o.effective.h)}`,
-        min: inputs[i].min,
-        status: o.status,
-        note: notes.join(" "),
-        extends: `left ${fmt(e.left)} \xB7 right ${fmt(e.right)} \xB7 top ${fmt(e.top)} \xB7 bottom ${fmt(e.bottom)}`,
-        wrapped: !!f.wrapper,
-        insideInstance: f.insideInstance
-      });
+      outs.push(allOuts[i]);
     });
-    return { roots, found, outs, rows };
+    return { roots, found, outs };
   }
   var COLORS = {
     ok: { r: 0.1, g: 0.62, b: 0.36 },
@@ -511,7 +462,10 @@
   function removeOverlay() {
     if (overlayRef && !overlayRef.removed) overlayRef.remove();
     overlayRef = null;
-    figma.currentPage.findChildren((n) => n.getPluginData(KEY_OVERLAY) !== "").forEach((n) => n.remove());
+    figma.currentPage.findChildren((n) => n.getPluginData(KEY_OVERLAY) === SESSION).forEach((n) => n.remove());
+  }
+  function removeLeftoverOverlays() {
+    figma.currentPage.findChildren((n) => n.getPluginData(KEY_OVERLAY).indexOf(`${USER}:`) === 0).forEach((n) => n.remove());
   }
   function drawOverlay(s) {
     removeOverlay();
@@ -523,7 +477,7 @@
     const maxY = Math.max(...shown.map((o) => o.effective.y + o.effective.h));
     const frame = figma.createFrame();
     frame.name = "Touch targets (overlay, removed when the plugin closes)";
-    frame.setPluginData(KEY_OVERLAY, "1");
+    frame.setPluginData(KEY_OVERLAY, SESSION);
     frame.fills = [];
     frame.clipsContent = false;
     figma.currentPage.appendChild(frame);
@@ -572,11 +526,20 @@
     } catch (e) {
     }
   }
-  function applyContainers(found) {
+  function applyContainers(found, roots) {
     const res = { wrapped: 0, alreadyBigEnough: 0, insideInstance: 0, notPossible: 0, failed: 0 };
+    const inMain = (n) => {
+      for (let p = n; p; p = p.parent) if (p.type === "COMPONENT") return true;
+      return false;
+    };
+    const mainSelected = roots.some((r) => inMain(r));
     for (const f of found) {
       const node = f.node;
       if (f.wrapper) continue;
+      if (!mainSelected && inMain(node.parent)) {
+        res.notPossible++;
+        continue;
+      }
       const min = minFor(node);
       if (!(min > 0) || node.width >= min && node.height >= min) {
         res.alreadyBigEnough++;
@@ -620,7 +583,7 @@
         parent.insertChild(index, wrapper);
         wrapper.appendChild(node);
         if (node.layoutPositioning !== "AUTO") node.layoutPositioning = "AUTO";
-        if (token.variable) {
+        if (settings.size === "auto" && token.variable) {
           wrapper.setBoundVariable("minWidth", token.variable);
           wrapper.setBoundVariable("minHeight", token.variable);
         } else {
@@ -718,18 +681,18 @@
   }
   async function markSelection(value, wholeComponent) {
     const sel = currentSelection();
-    if (!sel.length) return "Select one or more layers first.";
-    const what = value === "yes" ? "tappable" : value === "no" ? "not tappable" : "automatic";
+    if (!sel.length) return "Select a layer first.";
+    const what = value === "yes" ? "tappable" : value === "no" ? "not tappable" : "back to automatic";
     if (wholeComponent) {
       const names = [];
       for (const n of sel) {
-        const identity = await identityOf(n);
-        if (!identity || !identity.key) continue;
-        if (value) componentMarks[identity.key] = value;
-        else delete componentMarks[identity.key];
-        if (names.indexOf(identity.names[0]) < 0) names.push(identity.names[0]);
+        const c = await componentOf(n);
+        if (!c) continue;
+        if (value) componentMarks[c.key] = value;
+        else delete componentMarks[c.key];
+        if (names.indexOf(c.name) < 0) names.push(c.name);
       }
-      if (!names.length) return "None of the selected layers is a component instance.";
+      if (!names.length) return "The selected layer is not a component.";
       figma.root.setPluginData(KEY_COMPONENTS, JSON.stringify(componentMarks));
       return `Every "${names.join('", "')}" in this file is now ${what}.`;
     }
@@ -741,335 +704,161 @@
       } catch (e) {
       }
     }
-    return `${done} layer${done === 1 ? "" : "s"} set to ${what}.`;
-  }
-  function setCustomSize(value) {
-    const sel = currentSelection();
-    if (!sel.length) return "Select one or more layers first.";
-    let done = 0;
-    for (const n of sel) {
-      try {
-        n.setPluginData(KEY_SIZE, value > 0 ? String(value) : "");
-        done++;
-      } catch (e) {
-      }
-    }
-    return value > 0 ? `Target size ${fmt(value)} set on ${done} layer${done === 1 ? "" : "s"}.` : `${done} layer${done === 1 ? "" : "s"} back to the token size.`;
-  }
-  function setMode(modeId) {
-    if (!token.collection) return "No token collection found.";
-    const collection = token.collection;
-    const sel = currentSelection();
-    if (!sel.length) return "Select a frame first. The mode is set on what you select.";
-    let done = 0;
-    for (const t of sel) {
-      if (!("setExplicitVariableModeForCollection" in t)) continue;
-      try {
-        if (modeId === "auto") t.clearExplicitVariableModeForCollection(collection);
-        else t.setExplicitVariableModeForCollection(collection, modeId);
-        done++;
-      } catch (e) {
-      }
-    }
-    const mode = collection.modes.find((m) => m.modeId === modeId);
-    const label = modeId === "auto" ? "Auto" : mode ? mode.name : modeId;
-    return done ? `Mode "${label}" set on ${done} selected layer${done === 1 ? "" : "s"}.` : "The selected layers cannot carry a mode. Select a frame.";
-  }
-  var solid = (r, g, b) => ({ type: "SOLID", color: { r, g, b } });
-  function hug(frame) {
-    frame.primaryAxisSizingMode = "AUTO";
-    frame.counterAxisSizingMode = "AUTO";
-  }
-  async function insertDemo() {
-    let font = true;
-    try {
-      await figma.loadFontAsync({ family: "Inter", style: "Medium" });
-    } catch (e) {
-      font = false;
-    }
-    const origin = figma.viewport.center;
-    const iconButton = figma.createComponent();
-    iconButton.name = "Icon button";
-    iconButton.resize(24, 24);
-    iconButton.cornerRadius = 12;
-    iconButton.fills = [solid(0.16, 0.18, 0.22)];
-    const glyph = figma.createRectangle();
-    glyph.name = "glyph";
-    glyph.resize(10, 10);
-    glyph.cornerRadius = 2;
-    glyph.fills = [solid(1, 1, 1)];
-    iconButton.appendChild(glyph);
-    glyph.x = 7;
-    glyph.y = 7;
-    glyph.constraints = { horizontal: "SCALE", vertical: "SCALE" };
-    const chip = figma.createComponent();
-    chip.name = "Chip";
-    chip.layoutMode = "HORIZONTAL";
-    hug(chip);
-    chip.counterAxisAlignItems = "CENTER";
-    chip.itemSpacing = 6;
-    chip.paddingLeft = 12;
-    chip.paddingRight = 6;
-    chip.paddingTop = 6;
-    chip.paddingBottom = 6;
-    chip.cornerRadius = 16;
-    chip.fills = [solid(0.93, 0.94, 0.96)];
-    if (font) {
-      const t = figma.createText();
-      t.fontName = { family: "Inter", style: "Medium" };
-      t.characters = "Receipt.pdf";
-      t.fontSize = 13;
-      t.fills = [solid(0.16, 0.18, 0.22)];
-      chip.appendChild(t);
-    }
-    const chipRemove = iconButton.createInstance();
-    chipRemove.name = "Icon button";
-    chipRemove.resize(16, 16);
-    chip.appendChild(chipRemove);
-    const button = figma.createComponent();
-    button.name = "Button";
-    button.layoutMode = "HORIZONTAL";
-    hug(button);
-    button.primaryAxisAlignItems = "CENTER";
-    button.counterAxisAlignItems = "CENTER";
-    button.paddingLeft = 16;
-    button.paddingRight = 16;
-    button.paddingTop = 8;
-    button.paddingBottom = 8;
-    button.cornerRadius = 16;
-    button.fills = [solid(0.15, 0.39, 0.92)];
-    if (font) {
-      const t = figma.createText();
-      t.fontName = { family: "Inter", style: "Medium" };
-      t.characters = "Send";
-      t.fontSize = 13;
-      t.fills = [solid(1, 1, 1)];
-      button.appendChild(t);
-    } else {
-      button.resize(64, 32);
-    }
-    const parts = figma.createFrame();
-    parts.name = "Demo \xB7 components";
-    parts.layoutMode = "HORIZONTAL";
-    hug(parts);
-    parts.itemSpacing = 24;
-    parts.paddingLeft = parts.paddingRight = parts.paddingTop = parts.paddingBottom = 24;
-    parts.counterAxisAlignItems = "CENTER";
-    parts.fills = [solid(0.97, 0.97, 0.98)];
-    parts.appendChild(iconButton);
-    parts.appendChild(chip);
-    parts.appendChild(button);
-    const screen = figma.createFrame();
-    screen.name = "Demo \xB7 chat composer";
-    screen.resize(390, 560);
-    screen.fills = [solid(1, 1, 1)];
-    screen.layoutMode = "VERTICAL";
-    screen.primaryAxisSizingMode = "FIXED";
-    screen.counterAxisSizingMode = "FIXED";
-    screen.itemSpacing = 20;
-    screen.paddingLeft = screen.paddingRight = 16;
-    screen.paddingTop = screen.paddingBottom = 24;
-    const header = figma.createFrame();
-    header.name = "Header";
-    header.layoutMode = "HORIZONTAL";
-    header.primaryAxisAlignItems = "MAX";
-    header.fills = [];
-    screen.appendChild(header);
-    header.layoutSizingHorizontal = "FILL";
-    header.layoutSizingVertical = "HUG";
-    header.appendChild(iconButton.createInstance());
-    const attachment = figma.createFrame();
-    attachment.name = "Attachment";
-    attachment.resize(112, 112);
-    attachment.cornerRadius = 12;
-    attachment.clipsContent = false;
-    attachment.fills = [solid(0.82, 0.86, 0.92)];
-    screen.appendChild(attachment);
-    const actions = figma.createFrame();
-    actions.name = "Actions";
-    actions.layoutMode = "HORIZONTAL";
-    hug(actions);
-    actions.itemSpacing = 4;
-    actions.fills = [];
-    actions.clipsContent = false;
-    attachment.appendChild(actions);
-    for (const label of ["Icon button / edit", "Icon button / delete"]) {
-      const i = iconButton.createInstance();
-      i.name = label;
-      i.resize(20, 20);
-      actions.appendChild(i);
-    }
-    actions.x = 112 - 6 - actions.width;
-    actions.y = 6;
-    actions.constraints = { horizontal: "MAX", vertical: "MIN" };
-    const chips = figma.createFrame();
-    chips.name = "Chips";
-    chips.layoutMode = "HORIZONTAL";
-    hug(chips);
-    chips.itemSpacing = 8;
-    chips.fills = [];
-    chips.clipsContent = false;
-    screen.appendChild(chips);
-    chips.appendChild(chip.createInstance());
-    chips.appendChild(chip.createInstance());
-    const toolbar = figma.createFrame();
-    toolbar.name = "Toolbar";
-    toolbar.layoutMode = "HORIZONTAL";
-    toolbar.itemSpacing = 8;
-    toolbar.counterAxisAlignItems = "CENTER";
-    toolbar.fills = [];
-    toolbar.clipsContent = false;
-    screen.appendChild(toolbar);
-    toolbar.layoutSizingHorizontal = "FILL";
-    toolbar.layoutSizingVertical = "HUG";
-    for (let n = 0; n < 3; n++) toolbar.appendChild(iconButton.createInstance());
-    const spacer = figma.createFrame();
-    spacer.name = "Spacer";
-    spacer.fills = [];
-    spacer.resize(8, 1);
-    toolbar.appendChild(spacer);
-    spacer.layoutSizingHorizontal = "FILL";
-    toolbar.appendChild(button.createInstance());
-    figma.currentPage.appendChild(screen);
-    figma.currentPage.appendChild(parts);
-    screen.x = Math.round(origin.x - 195);
-    screen.y = Math.round(origin.y - 280);
-    parts.x = screen.x + 390 + 80;
-    parts.y = screen.y;
-    figma.currentPage.selection = [screen];
-    figma.viewport.scrollAndZoomIntoView([screen, parts]);
-    return 'Demo added. The screen is selected: press "Show targets".';
+    if (!done) return "Figma did not allow a change on this layer.";
+    return `${done} layer${done === 1 ? " is" : "s are"} now ${what}.`;
   }
   var overlayOn = false;
   var lastDrawn = "";
+  async function selectedState() {
+    const sel = currentSelection();
+    const first = sel[0];
+    const state = {
+      count: sel.length,
+      mark: first ? first.getPluginData(KEY_MARK) : "",
+      /** What the plugin decides on its own, before any choice made for this one layer. */
+      auto: "not tappable",
+      isComponent: false,
+      componentMark: "",
+      /** What the plugin decides for the component with no choice made at all. */
+      componentAuto: "not tappable"
+    };
+    if (!first) return state;
+    state.auto = await autoReason(first, Object.keys(componentMarks).length > 0) ? "tappable" : "not tappable";
+    const c = await componentOf(first);
+    if (c) {
+      state.isComponent = true;
+      state.componentMark = componentMarks[c.key] || "";
+      state.componentAuto = await autoReason(first, false) ? "tappable" : "not tappable";
+    }
+    return state;
+  }
   async function refresh(message) {
-    const s = await scan();
+    loadComponentMarks();
+    let s = null;
     if (overlayOn) {
-      const print = s.outs.map((o) => `${o.id}:${o.effective.x},${o.effective.y},${o.effective.w},${o.effective.h},${o.status}`).join("|");
-      if (print !== lastDrawn || !overlayRef || overlayRef.removed) {
-        drawOverlay(s);
-        lastDrawn = print;
+      s = await scan();
+      if (!s.roots.length) {
+        overlayOn = false;
+        pinnedIds = null;
+        removeOverlay();
+        message = "That frame is gone, so its targets were hidden.";
+        s = null;
+      } else {
+        const print = s.outs.map((o) => `${o.id}:${o.effective.x},${o.effective.y},${o.effective.w},${o.effective.h},${o.status}`).join("|");
+        if (print !== lastDrawn || !overlayRef || overlayRef.removed) {
+          drawOverlay(s);
+          lastDrawn = print;
+        } else if (overlayRef.parent && overlayRef.parent.children[overlayRef.parent.children.length - 1] !== overlayRef) {
+          overlayRef.parent.appendChild(overlayRef);
+        }
       }
     }
-    const count = (st) => s.rows.filter((r) => r.status === st).length;
-    const sel = currentSelection();
+    let autoSize = FALLBACK_SIZE;
+    const anchor = s && s.roots[0] || currentSelection()[0];
+    if (token.variable && anchor) {
+      try {
+        const v = token.variable.resolveForConsumer(anchor).value;
+        if (typeof v === "number" && v > 0) autoSize = v;
+      } catch (e) {
+      }
+    }
     figma.ui.postMessage({
-      type: "state",
-      settings,
-      message: message || "",
+      type: "tt:state",
+      message: message === void 0 ? null : message,
       overlayOn,
-      scope: s.roots.length ? s.roots[0].name + (s.roots.length > 1 ? ` + ${s.roots.length - 1} more` : "") : "",
-      token: {
-        source: token.source,
-        name: token.variable ? token.variable.name : "",
-        collection: token.collection ? token.collection.name : "",
-        modes: token.collection ? token.collection.modes.map((m) => ({ id: m.modeId, name: m.name })) : []
-      },
-      summary: {
-        total: s.rows.length,
-        ok: count("ok"),
-        reduced: count("reduced"),
-        small: count("small"),
-        containers: s.rows.filter((r) => r.wrapped).length
-      },
-      selected: {
-        count: sel.length,
-        customSize: sel.length ? customSizeOf(sel[0]) : 0,
-        hasComponent: sel.some((n) => n.type === "INSTANCE" || n.type === "COMPONENT")
-      },
-      rows: s.rows
+      size: { choice: settings.size, auto: autoSize, fromVariable: token.variable ? token.variable.name : "", presets: PRESETS },
+      selected: await selectedState()
     });
-  }
-  function cleanSettings(input) {
-    const next = __spreadValues(__spreadValues({}, settings), input);
-    if (!(next.manualSize > 0)) next.manualSize = settings.manualSize;
-    if (!(next.floor >= 0)) next.floor = settings.floor;
-    return next;
+    return s;
   }
   async function handle(msg) {
     switch (msg.type) {
-      case "init": {
+      case "tt:init": {
         const saved = await figma.clientStorage.getAsync(SETTINGS_KEY);
-        settings = cleanSettings(__spreadValues(__spreadValues({}, DEFAULTS), saved || {}));
-        loadComponentMarks();
-        removeOverlay();
-        await refresh();
+        const size = saved ? saved.size : void 0;
+        settings = { size: size === "ios" || size === "android" ? size : "auto" };
+        removeLeftoverOverlays();
+        await findToken(true);
+        await refresh("");
         break;
       }
-      case "settings": {
-        settings = cleanSettings(msg.settings);
+      case "tt:size": {
+        const v = msg.value;
+        settings = { size: v === "ios" || v === "android" ? v : "auto" };
         await figma.clientStorage.setAsync(SETTINGS_KEY, settings);
-        await findToken(true);
-        await refresh("Settings saved.");
-        break;
-      }
-      case "scan": {
-        await findToken(true);
-        await refresh();
-        break;
-      }
-      case "selection":
-      case "live": {
-        await refresh();
-        break;
-      }
-      case "overlay": {
-        overlayOn = !overlayOn;
         lastDrawn = "";
-        if (!overlayOn) removeOverlay();
+        await refresh("");
+        break;
+      }
+      case "tt:selection":
+      case "tt:live": {
         await refresh();
         break;
       }
-      case "apply": {
-        await findToken(true);
-        const roots = await scopeRoots();
-        if (!roots.length) {
-          await refresh("Select a frame first. Containers are only added inside what you select.");
+      case "tt:selected": {
+        figma.ui.postMessage({ type: "tt:selected", selected: await selectedState() });
+        break;
+      }
+      case "tt:overlay": {
+        if (overlayOn) {
+          overlayOn = false;
+          pinnedIds = null;
+          removeOverlay();
+          await refresh("");
           break;
         }
-        const r = applyContainers(await collect(roots));
+        if (token.source === "none") await findToken(true);
+        const roots = currentSelection();
+        if (!roots.length) {
+          await refresh("Select a frame first.");
+          break;
+        }
+        pinnedIds = roots.map((r) => r.id);
+        overlayOn = true;
+        lastDrawn = "";
+        try {
+          const s = await refresh("");
+          if (s && !s.found.length) figma.ui.postMessage({ type: "tt:note", message: `Nothing tappable found in ${namesOf(roots)}.` });
+        } catch (e) {
+          overlayOn = false;
+          pinnedIds = null;
+          removeOverlay();
+          throw e;
+        }
+        break;
+      }
+      case "tt:apply": {
+        await findToken(true);
+        const roots = await actionRoots();
+        if (!roots.length) {
+          await refresh("Select a frame first.");
+          break;
+        }
+        loadComponentMarks();
+        const r = applyContainers(await collect(roots), roots);
         figma.commitUndo();
-        const parts = [`${r.wrapped} container${r.wrapped === 1 ? "" : "s"} added.`];
-        if (r.insideInstance) parts.push(`${r.insideInstance} left as they are: inside a component instance.`);
-        if (r.notPossible) parts.push(`${r.notPossible} left as they are: rotated, in a grid, or a main component.`);
+        const parts = [`${r.wrapped} container${r.wrapped === 1 ? "" : "s"} added in ${namesOf(roots)}.`];
+        if (r.insideInstance) parts.push(`${r.insideInstance} skipped: inside a component.`);
+        if (r.notPossible) parts.push(`${r.notPossible} skipped: rotated, in a grid, or part of a main component.`);
         if (r.failed) parts.push(`${r.failed} could not be wrapped and were put back.`);
         await refresh(parts.join(" "));
         break;
       }
-      case "remove": {
-        const roots = await scopeRoots();
+      case "tt:remove": {
+        const roots = await actionRoots();
+        if (!roots.length) {
+          await refresh("Select a frame first.");
+          break;
+        }
         const r = removeContainers(roots);
         figma.commitUndo();
-        const parts = [`${r.removed} container${r.removed === 1 ? "" : "s"} removed.`];
+        const parts = [`${r.removed} container${r.removed === 1 ? "" : "s"} removed from ${namesOf(roots)}.`];
         if (r.kept) parts.push(`${r.kept} kept: they hold more than one layer now.`);
         await refresh(parts.join(" "));
         break;
       }
-      case "mark": {
+      case "tt:mark": {
         await refresh(await markSelection(msg.value, msg.component === true));
-        break;
-      }
-      case "size": {
-        await refresh(setCustomSize(Number(msg.value)));
-        break;
-      }
-      case "create-tokens": {
-        await refresh(await createTokens());
-        break;
-      }
-      case "mode": {
-        await refresh(setMode(String(msg.modeId)));
-        break;
-      }
-      case "demo": {
-        const m = await insertDemo();
-        figma.commitUndo();
-        await refresh(m);
-        break;
-      }
-      case "select": {
-        const node = await figma.getNodeByIdAsync(String(msg.id));
-        if (node && node.type !== "PAGE" && node.type !== "DOCUMENT") figma.viewport.scrollAndZoomIntoView([node]);
         break;
       }
     }
@@ -1080,7 +869,7 @@
       try {
         await handle(msg);
       } catch (e) {
-        figma.ui.postMessage({ type: "error", message: e instanceof Error ? e.message : String(e) });
+        figma.ui.postMessage({ type: "tt:error", message: e instanceof Error ? e.message : String(e) });
         try {
           await refresh();
         } catch (e2) {
@@ -1088,19 +877,20 @@
       }
     });
   }
-  figma.showUI(__html__, { width: 320, height: 520, themeColors: true });
+  figma.showUI(__html__, { width: 280, height: 300, themeColors: true });
   figma.ui.onmessage = (msg) => enqueue(msg);
   var selectionTimer;
   figma.on("selectionchange", () => {
-    if (!currentSelection().length) return;
     if (selectionTimer !== void 0) clearTimeout(selectionTimer);
-    selectionTimer = setTimeout(() => enqueue({ type: "selection" }), 200);
+    selectionTimer = setTimeout(() => enqueue({ type: "tt:selected" }), 200);
   });
   var liveTimer;
   function onNodeChange() {
-    if (!overlayOn) return;
     if (liveTimer !== void 0) clearTimeout(liveTimer);
-    liveTimer = setTimeout(() => enqueue({ type: "live" }), 350);
+    liveTimer = setTimeout(() => {
+      if (overlayOn) enqueue({ type: "tt:live" });
+      else removeOverlay();
+    }, 350);
   }
   var watchedPage = null;
   function watchCurrentPage() {
@@ -1111,11 +901,11 @@
   watchCurrentPage();
   figma.on("currentpagechange", () => {
     overlayOn = false;
+    pinnedIds = null;
     lastDrawn = "";
     removeOverlay();
-    scopeIds = [];
     watchCurrentPage();
-    enqueue({ type: "selection" });
+    enqueue({ type: "tt:selection" });
   });
   figma.on("close", () => {
     removeOverlay();

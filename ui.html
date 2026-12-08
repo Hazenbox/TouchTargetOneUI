@@ -3,249 +3,163 @@
 <head>
 <meta charset="utf-8" />
 <style>
+  /* Styled to sit inside the Jio OneUI plugin as one more accordion section.
+     Everything is scoped under .tt so it can be pasted into that plugin's page. */
   * { box-sizing: border-box; }
-  body {
-    margin: 0; padding: 12px 12px 16px;
-    font: 12px/1.4 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    color: var(--figma-color-text, #1e1e1e);
-    background: var(--figma-color-bg, #fff);
+  body { margin: 0; background: var(--figma-color-bg, #2c2c2c); }
+  .tt {
+    --tt-text: var(--figma-color-text, #fff);
+    --tt-muted: var(--figma-color-text-secondary, #b3b3b3);
+    --tt-line: var(--figma-color-border, #444);
+    --tt-hover: var(--figma-color-bg-hover, #383838);
+    --tt-accent: var(--figma-color-text-brand, #7cc4f8);
+    font: 12px/1.35 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    color: var(--tt-text);
+    border-top: 1px solid var(--tt-line);
   }
-  .row { display: flex; gap: 6px; align-items: center; }
-  .row + .row { margin-top: 6px; }
-  .grow { flex: 1; min-width: 0; }
-  button {
-    font: inherit; font-weight: 500; height: 30px; padding: 0 10px; border-radius: 6px; cursor: pointer;
-    border: 1px solid var(--figma-color-border, #ddd);
-    background: var(--figma-color-bg, #fff); color: var(--figma-color-text, #1e1e1e);
+  .tt .row { display: flex; align-items: center; gap: 6px; min-height: 40px; padding: 0 8px 0 16px; }
+  .tt .label { flex: 1; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tt .caption { margin: -6px 0 6px; padding: 0 12px 0 16px; color: var(--tt-muted); font-size: 11px; }
+  .tt button, .tt select {
+    font: inherit; font-size: 11px; font-weight: 500; height: 24px; border-radius: 6px;
+    border: 1px solid var(--tt-line); background: transparent; color: var(--tt-text);
   }
-  button:hover { background: var(--figma-color-bg-hover, #f3f3f3); }
-  button.primary {
-    height: 34px; background: var(--figma-color-bg-brand, #0d99ff); color: var(--figma-color-text-onbrand, #fff); border-color: transparent;
+  .tt button { cursor: pointer; padding: 0 10px; }
+  .tt button:hover { background: var(--tt-hover); }
+  .tt button:disabled, .tt select:disabled { opacity: 0.45; cursor: default; }
+  .tt .control { width: 108px; flex: none; }
+  .tt .narrow { width: 44px; flex: none; padding: 0; }
+  .tt .wide { width: 58px; flex: none; padding: 0; }
+  .tt .on { border-color: var(--tt-accent); color: var(--tt-accent); }
+  .tt .icon { width: 24px; height: 24px; padding: 0; flex: none; display: flex; align-items: center; justify-content: center; }
+  .tt .icon.open { background: var(--tt-hover); border-color: transparent; }
+  .tt .icon svg { width: 10px; height: 10px; transition: transform 0.12s; }
+  .tt .icon.open svg { transform: rotate(180deg); }
+  .tt .pick { position: relative; width: 108px; flex: none; }
+  .tt .pick select { width: 100%; padding: 0 22px 0 8px; appearance: none; -webkit-appearance: none; cursor: pointer; text-overflow: ellipsis; }
+  .tt .pick::after {
+    content: ""; position: absolute; right: 9px; top: 9px; width: 5px; height: 5px; pointer-events: none;
+    border-right: 1.5px solid var(--tt-text); border-bottom: 1.5px solid var(--tt-text); transform: rotate(45deg);
   }
-  button.primary.on { background: var(--figma-color-bg, #fff); color: var(--figma-color-text-brand, #0d99ff); border-color: var(--figma-color-border-brand, #0d99ff); }
-  button.small { height: 26px; padding: 0 8px; font-weight: 400; }
-  input[type=text], input[type=number], select, textarea {
-    font: inherit; width: 100%; height: 28px; padding: 0 8px; border-radius: 6px;
-    border: 1px solid var(--figma-color-border, #ddd);
-    background: var(--figma-color-bg, #fff); color: var(--figma-color-text, #1e1e1e);
-  }
-  textarea { height: 48px; padding: 6px 8px; resize: vertical; }
-  label { display: block; margin: 8px 0 3px; color: var(--figma-color-text-secondary, #666); }
-  label.check { display: flex; gap: 6px; align-items: center; color: inherit; margin: 8px 0 0; }
-  .muted { color: var(--figma-color-text-secondary, #666); }
-  p.help { margin: 6px 0 8px; color: var(--figma-color-text-secondary, #666); }
-  #token { display: flex; gap: 6px; align-items: center; margin-bottom: 10px; }
-  #token select { width: auto; max-width: 120px; height: 26px; }
-  #summary { margin-top: 10px; }
-  #summary .line { font-weight: 500; }
-  .counts { display: flex; gap: 12px; margin-top: 4px; }
-  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; }
-  .ok { background: #1a9e5c; } .reduced { background: #e69410; } .small-t { background: #db3333; } .off { background: #888; }
-  #message { margin-top: 10px; padding: 8px 10px; border-radius: 8px; background: var(--figma-color-bg-secondary, #f5f5f5); display: none; }
-  #message.error { background: var(--figma-color-bg-danger-tertiary, #ffe9e7); }
-  details { margin-top: 10px; border-top: 1px solid var(--figma-color-border, #eee); padding-top: 8px; }
-  summary { cursor: pointer; font-weight: 500; }
-  summary .hint { font-weight: 400; color: var(--figma-color-text-secondary, #666); margin-left: 4px; }
-  .item { padding: 7px 2px; border-top: 1px solid var(--figma-color-border, #eee); cursor: pointer; }
-  .item:first-child { border-top: 0; }
-  .item:hover { background: var(--figma-color-bg-hover, #f6f6f6); }
-  .item .top { display: flex; align-items: center; }
-  .item .name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
-  .item .size { font-variant-numeric: tabular-nums; margin-left: 8px; white-space: nowrap; }
-  .item .note { margin: 2px 0 0 13px; color: var(--figma-color-text-secondary, #666); }
-  .tag { font-size: 10px; padding: 1px 5px; border-radius: 4px; margin-left: 6px; background: var(--figma-color-bg-secondary, #eee); color: var(--figma-color-text-secondary, #666); }
+  .tt .message { margin: 0 8px 8px 16px; padding: 7px 9px; border-radius: 6px; background: var(--tt-hover); font-size: 11px; }
+  .tt .message.error { color: var(--figma-color-text-danger, #ff8a80); }
+  .tt [hidden] { display: none !important; }
 </style>
 </head>
 <body>
-  <div id="token">
-    <span id="tokenLine" class="grow muted">Looking for the size token…</span>
-    <select id="mode" style="display:none" title="Platform mode for the selected frame"></select>
-    <button class="small" id="create" style="display:none">Create token</button>
+<section class="tt" id="tt">
+  <div class="row">
+    <span class="label">Touch targets</span>
+    <button class="icon open" data-toggle="ttBody" title="Collapse"><svg viewBox="0 0 10 10"><path d="M1.5 3.5 5 7l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
   </div>
 
-  <button class="primary" id="overlay" style="width:100%">Show targets</button>
-
-  <div id="summary">
-    <div class="line" id="summaryLine">Select a screen or frame.</div>
-    <div class="counts" id="counts" style="display:none">
-      <span><span class="dot ok"></span><span id="cOk">0</span> full</span>
-      <span><span class="dot reduced"></span><span id="cReduced">0</span> reduced</span>
-      <span><span class="dot small-t"></span><span id="cSmall">0</span> too small</span>
+  <div id="ttBody">
+    <div class="row">
+      <span class="label">Targets</span>
+      <button class="control" id="ttOverlay">Show</button>
     </div>
+    <div class="row">
+      <span class="label">Size</span>
+      <span class="pick"><select id="ttSize" title="auto reads the size variable"></select></span>
+    </div>
+    <div class="row">
+      <span class="label">This layer</span>
+      <span class="pick"><select id="ttLayer" title="Touch target for the selected layer. Change it when the plugin gets a layer wrong."></select></span>
+    </div>
+    <div class="row">
+      <span class="label">This component</span>
+      <span class="pick"><select id="ttComponent" title="Touch target for every copy of this component in the file."></select></span>
+    </div>
+
+    <div class="row">
+      <span class="label">Containers</span>
+      <button class="narrow" id="ttApply">Add</button>
+      <button class="wide" id="ttRemove">Remove</button>
+    </div>
+    <div class="caption">Add wraps small tappable layers in a frame. The layout shifts. Remove undoes it.</div>
+    <div class="message" id="ttMessage" hidden></div>
+
   </div>
-  <div id="message"></div>
-
-  <details id="detailsBox">
-    <summary>Details<span class="hint" id="detailsHint"></span></summary>
-    <div id="rows" style="margin-top:6px"></div>
-  </details>
-
-  <details>
-    <summary>Adjust the selected layer</summary>
-    <label>Is it tappable?</label>
-    <div class="row">
-      <button class="small grow" data-mark="yes">Tappable</button>
-      <button class="small grow" data-mark="no">Not tappable</button>
-      <button class="small grow" data-mark="">Automatic</button>
-    </div>
-    <label class="check"><input type="checkbox" id="wholeComponent" /> Apply to every copy of this component</label>
-    <label>Target size for this layer only</label>
-    <div class="row">
-      <input type="number" id="customSize" min="0" placeholder="Token size" class="grow" />
-      <button class="small" id="setSize">Set</button>
-      <button class="small" id="clearSize">Use token</button>
-    </div>
-  </details>
-
-  <details>
-    <summary>Make room in the layout</summary>
-    <p class="help">Showing targets never moves your design. These two buttons do: they wrap each small tappable layer in a container of the target size, so neighbours are pushed apart. Remove puts everything back.</p>
-    <div class="row">
-      <button class="grow" id="apply">Add containers</button>
-      <button class="grow" id="remove">Remove containers</button>
-    </div>
-  </details>
-
-  <details>
-    <summary>Settings</summary>
-    <label>Variable name for the minimum size</label>
-    <input type="text" id="variableName" />
-    <div class="row">
-      <div class="grow"><label>Size when no token</label><input type="number" id="manualSize" min="0" /></div>
-      <div class="grow"><label>Lowest acceptable</label><input type="number" id="floor" min="0" /></div>
-    </div>
-    <label>Component names that are tappable</label>
-    <textarea id="include"></textarea>
-    <label>Names to leave out</label>
-    <textarea id="exclude"></textarea>
-    <label class="check"><input type="checkbox" id="matchLayerNames" /> Also match plain frame names</label>
-    <label class="check"><input type="checkbox" id="clipToScreen" /> Keep targets inside the screen</label>
-    <div class="row" style="margin-top:10px">
-      <button class="grow" id="save">Save settings</button>
-      <button id="scan" title="Look up the token and scan again">Refresh</button>
-    </div>
-    <div class="row" style="margin-top:6px"><button class="grow" id="demo">Insert a demo screen</button></div>
-  </details>
+</section>
 
 <script>
+(function () {
   const $ = (id) => document.getElementById(id)
-  const send = (type, extra) => parent.postMessage({ pluginMessage: Object.assign({ type }, extra || {}) }, '*')
+  const post = (type, extra) => parent.postMessage({ pluginMessage: Object.assign({ type: 'tt:' + type }, extra || {}) }, '*')
+  // A press starts a new action, so the last message no longer applies.
+  const act = (type, extra) => { showMessage(''); post(type, extra) }
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
-  const plural = (n, word) => n + ' ' + word + (n === 1 ? '' : 's')
-  const FIELDS = ['variableName', 'manualSize', 'floor', 'include', 'exclude']
-  const CHECKS = ['matchLayerNames', 'clipToScreen']
-  let settingsLoaded = false
+  // In the two pickers a touch target is simply on or off for a layer.
+  const word = (verdict) => (verdict === 'tappable' ? 'on' : 'off')
 
   function showMessage(text, isError) {
-    const m = $('message')
+    const m = $('ttMessage')
     m.textContent = text || ''
-    m.className = isError ? 'error' : ''
-    m.style.display = text ? 'block' : 'none'
+    m.className = 'message' + (isError ? ' error' : '')
+    m.hidden = !text
+  }
+
+  function setOptions(select, options, value, disabled) {
+    const html = options.map((o) => '<option value="' + esc(o[0]) + '">' + esc(o[1]) + '</option>').join('')
+    if (select.dataset.html !== html) {
+      select.innerHTML = html
+      select.dataset.html = html
+    }
+    select.value = value
+    select.disabled = !!disabled
+  }
+
+  function renderSelected(sel) {
+    if (!sel.count) {
+      setOptions($('ttLayer'), [['', 'select a layer']], '', true)
+      setOptions($('ttComponent'), [['', 'select a layer']], '', true)
+      return
+    }
+    setOptions($('ttLayer'), [['', 'auto (' + word(sel.auto) + ')'], ['yes', 'on'], ['no', 'off']], sel.mark, false)
+    if (sel.isComponent) {
+      setOptions($('ttComponent'), [['', 'auto (' + word(sel.componentAuto) + ')'], ['yes', 'on'], ['no', 'off']], sel.componentMark, false)
+    } else {
+      setOptions($('ttComponent'), [['', 'not a component']], '', true)
+    }
   }
 
   function render(s) {
-    if (!settingsLoaded) {
-      FIELDS.forEach((f) => ($(f).value = s.settings[f]))
-      CHECKS.forEach((f) => ($(f).checked = !!s.settings[f]))
-      settingsLoaded = true
+    setOptions($('ttSize'), [
+      ['auto', 'auto (' + s.size.auto + ')'],
+      ['ios', 'iOS – ' + s.size.presets.ios],
+      ['android', 'Android – ' + s.size.presets.android],
+    ], s.size.choice, false)
+    $('ttSize').title = s.size.fromVariable ? 'auto reads ' + s.size.fromVariable : 'auto uses ' + s.size.auto + ': no size variable in this file'
+    $('ttOverlay').textContent = s.overlayOn ? 'Hide' : 'Show'
+    $('ttOverlay').className = 'control' + (s.overlayOn ? ' on' : '')
+    if (s.message !== null) showMessage(s.message)
+    renderSelected(s.selected)
+  }
+
+  window.addEventListener('message', (e) => {
+    const m = e.data && e.data.pluginMessage
+    if (!m || typeof m.type !== 'string') return
+    if (m.type === 'tt:state') render(m)
+    if (m.type === 'tt:selected') renderSelected(m.selected)
+    if (m.type === 'tt:note') showMessage(m.message)
+    if (m.type === 'tt:error') showMessage(m.message, true)
+  })
+
+  document.querySelectorAll('.tt [data-toggle]').forEach((b) => {
+    b.onclick = () => {
+      const target = $(b.dataset.toggle)
+      target.hidden = !target.hidden
+      b.classList.toggle('open', !target.hidden)
     }
-
-    const t = s.token
-    if (t.source === 'none') {
-      $('tokenLine').textContent = 'No ' + s.settings.variableName + ' variable. Using ' + s.settings.manualSize + '.'
-      $('create').style.display = ''
-      $('mode').style.display = 'none'
-    } else {
-      $('tokenLine').textContent = t.name + (t.source === 'library' ? ' (library)' : '')
-      $('create').style.display = 'none'
-      $('mode').style.display = t.modes.length > 1 ? '' : 'none'
-      const options = '<option value="">Mode…</option><option value="auto">Auto</option>' + t.modes.map((m) => '<option value="' + esc(m.id) + '">' + esc(m.name) + '</option>').join('')
-      if ($('mode').dataset.options !== options) {
-        $('mode').innerHTML = options
-        $('mode').dataset.options = options
-      }
-    }
-
-    $('overlay').textContent = s.overlayOn ? 'Hide targets' : 'Show targets'
-    $('overlay').className = 'primary' + (s.overlayOn ? ' on' : '')
-
-    const sum = s.summary
-    const attention = sum.reduced + sum.small
-    if (!s.scope) {
-      $('summaryLine').textContent = 'Select a screen or frame.'
-      $('counts').style.display = 'none'
-    } else if (!sum.total) {
-      $('summaryLine').textContent = 'No tappable layers found in ' + s.scope + '.'
-      $('counts').style.display = 'none'
-    } else {
-      $('summaryLine').textContent = plural(sum.total, 'tappable layer') + ' in ' + s.scope
-      $('counts').style.display = 'flex'
-      $('cOk').textContent = sum.ok
-      $('cReduced').textContent = sum.reduced
-      $('cSmall').textContent = sum.small
-    }
-    $('detailsHint').textContent = attention ? '· ' + attention + (attention === 1 ? ' needs' : ' need') + ' a look' : ''
-    showMessage(s.message)
-
-    const order = { small: 0, reduced: 1, ok: 2, off: 3 }
-    const rows = s.rows.slice().sort((a, b) => order[a.status] - order[b.status])
-    $('rows').innerHTML = rows.length
-      ? rows.map((r) =>
-          '<div class="item" data-id="' + esc(r.id) + '">' +
-            '<div class="top"><span class="dot ' + (r.status === 'small' ? 'small-t' : r.status) + '"></span>' +
-            '<span class="name">' + esc(r.name) + '</span>' +
-            (r.wrapped ? '<span class="tag">container</span>' : '') +
-            (r.reason !== 'name' ? '<span class="tag">' + esc(r.reason) + '</span>' : '') +
-            '<span class="size">' + esc(r.visual) + ' → ' + esc(r.target) + '</span></div>' +
-            (r.note ? '<div class="note">' + esc(r.note) + '</div>' : '') +
-            '<div class="note">Extends ' + esc(r.extends) + '</div>' +
-          '</div>').join('')
-      : '<div class="muted" style="padding:6px 2px">Nothing to list yet.</div>'
-
-    if (document.activeElement !== $('customSize')) $('customSize').value = s.selected.customSize || ''
-    $('wholeComponent').disabled = !s.selected.hasComponent
-    if (!s.selected.hasComponent) $('wholeComponent').checked = false
-  }
-
-  onmessage = (e) => {
-    const m = e.data.pluginMessage
-    if (!m) return
-    if (m.type === 'state') render(m)
-    if (m.type === 'error') showMessage(m.message, true)
-  }
-
-  $('overlay').onclick = () => send('overlay')
-  $('scan').onclick = () => send('scan')
-  $('apply').onclick = () => send('apply')
-  $('remove').onclick = () => send('remove')
-  $('create').onclick = () => send('create-tokens')
-  $('demo').onclick = () => send('demo')
-  $('mode').onchange = () => {
-    if ($('mode').value) send('mode', { modeId: $('mode').value })
-    $('mode').value = ''
-  }
-  $('setSize').onclick = () => {
-    const v = Number($('customSize').value)
-    if (v > 0) send('size', { value: v })
-    else showMessage('Type a size first, for example 48.', true)
-  }
-  $('clearSize').onclick = () => {
-    $('customSize').value = ''
-    send('size', { value: 0 })
-  }
-  $('save').onclick = () => {
-    const settings = {}
-    FIELDS.forEach((f) => (settings[f] = $(f).type === 'number' ? Number($(f).value) : $(f).value))
-    CHECKS.forEach((f) => (settings[f] = $(f).checked))
-    settingsLoaded = false // show what was actually saved (an empty number keeps its last value)
-    send('settings', { settings })
-  }
-  document.querySelectorAll('[data-mark]').forEach((b) => (b.onclick = () => send('mark', { value: b.dataset.mark, component: $('wholeComponent').checked })))
-  $('rows').onclick = (e) => {
-    const item = e.target.closest('.item')
-    if (item) send('select', { id: item.dataset.id })
-  }
-  send('init')
+  })
+  $('ttOverlay').onclick = () => act('overlay')
+  $('ttSize').onchange = () => act('size', { value: $('ttSize').value })
+  $('ttLayer').onchange = () => act('mark', { value: $('ttLayer').value, component: false })
+  $('ttComponent').onchange = () => act('mark', { value: $('ttComponent').value, component: true })
+  $('ttApply').onclick = () => act('apply')
+  $('ttRemove').onclick = () => act('remove')
+  post('init')
+})()
 </script>
 </body>
 </html>

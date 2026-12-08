@@ -60,48 +60,38 @@ const EPS = 0.01
 export const right = (r: Rect) => r.x + r.w
 export const bottom = (r: Rect) => r.y + r.h
 
-/** Splits a name into lower-case words: "IconButton/close-sm" -> icon, button, close, sm. */
-export function words(name: string): string[] {
-  return name
-    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter(Boolean)
+/** The parts of a Figma layer the state-layer check needs. */
+export interface LayerLike {
+  name: string
+  type: string
+  children?: readonly LayerLike[]
 }
 
-/** True when the pattern's words appear in the name as whole, consecutive words. */
-export function matchesPattern(name: string, pattern: string): boolean {
-  const n = words(name)
-  const p = words(pattern)
-  if (p.length === 0) return false
-  for (let i = 0; i + p.length <= n.length; i++) {
-    let hit = true
-    for (let j = 0; j < p.length; j++) {
-      if (n[i + j] !== p[j]) {
-        hit = false
-        break
-      }
-    }
-    if (hit) return true
+/** "State layer", "state-layer", "StateLayer" and ".state layer" all count. */
+export function isStateLayerName(name: string): boolean {
+  return name.toLowerCase().replace(/[^a-z0-9]/g, '').indexOf('statelayer') >= 0
+}
+
+/**
+ * True when a component has its own state layer, which is how the library marks an
+ * interactive component. Nested components are not looked into: a card that holds a
+ * button is not tappable just because the button is.
+ */
+export function hasStateLayer(node: LayerLike): boolean {
+  const stack: LayerLike[] = (node.children || []).slice()
+  while (stack.length) {
+    const n = stack.pop() as LayerLike
+    // Hidden counts too: the state layer is often invisible until the component is pressed.
+    if (isStateLayerName(n.name)) return true
+    // A slot holds content the designer dropped in; it is not part of this component either.
+    if (n.type !== 'INSTANCE' && n.type !== 'SLOT' && n.children) for (const c of n.children) stack.push(c)
   }
   return false
 }
 
-export function parsePatterns(text: string): string[] {
-  return text
-    .split(/[,\n]/)
-    .map((s) => s.trim())
-    .filter(Boolean)
-}
-
-/** A layer counts as tappable when one of its names matches an include pattern and none matches an exclude pattern. */
-export function isTappableName(names: string[], include: string[], exclude: string[]): boolean {
-  // Include patterns look at the whole name ("Button/Primary"). Exclude patterns look only at the
-  // last part, so "Tab bar/Tab" stays tappable while "Tab bar" does not.
-  const last = (n: string) => n.split('/').pop() || n
-  const included = names.some((n) => include.some((p) => matchesPattern(n, p)))
-  const excluded = names.some((n) => exclude.some((p) => matchesPattern(last(n), p)))
-  return included && !excluded
+/** For a plain frame (a detached button, a hand-built row): the state layer must sit directly inside it. */
+export function hasDirectStateLayer(node: LayerLike): boolean {
+  return (node.children || []).some((c) => isStateLayerName(c.name))
 }
 
 export function contains(outer: Rect, inner: Rect): boolean {
