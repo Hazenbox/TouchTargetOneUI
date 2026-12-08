@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { expand, isTappableName, matchesPattern, parsePatterns, resolveTargets, statusOf, words } from './core'
+import { Rect, bottom, contains, divide, expand, isTappableName, matchesPattern, overlapArea, parsePatterns, resolveTargets, right, statusOf, words } from './core'
 
 const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 0.001, `${a} is not ${b}`)
 
@@ -25,20 +25,32 @@ test('exclude patterns win over include patterns', () => {
   assert.ok(!isTappableName(['Avatar'], inc, exc))
 })
 
+test('exclude words only look at the last part of a component path', () => {
+  const inc = parsePatterns('button, tab')
+  const exc = parsePatterns('group, bar, label')
+  assert.ok(isTappableName(['Tab Bar/Tab'], inc, exc))
+  assert.ok(isTappableName(['Navigation bar/Back button'], inc, exc))
+  assert.ok(isTappableName(['Button/Primary'], inc, exc))
+  assert.ok(!isTappableName(['Tab bar'], inc, exc))
+  assert.ok(!isTappableName(['Button label'], inc, exc))
+})
+
 test('expand grows around the centre and never shrinks', () => {
   assert.deepEqual(expand({ x: 100, y: 100, w: 20, h: 20 }, 48), { x: 86, y: 86, w: 48, h: 48 })
   assert.deepEqual(expand({ x: 0, y: 0, w: 200, h: 32 }, 44), { x: 0, y: -6, w: 200, h: 44 })
   assert.deepEqual(expand({ x: 0, y: 0, w: 60, h: 60 }, 44), { x: 0, y: 0, w: 60, h: 60 })
 })
 
-test('a lone small icon gets the full target', () => {
+test('a lone small icon gets a centred full target', () => {
   const [o] = resolveTargets([{ id: 'a', visual: { x: 100, y: 100, w: 16, h: 16 }, min: 48 }], 24)
   assert.equal(o.status, 'ok')
-  assert.equal(o.effective.w, 48)
-  assert.equal(o.gap, undefined)
+  assert.deepEqual(o.effective, { x: 84, y: 84, w: 48, h: 48 })
+  assert.ok(!o.shifted)
+  assert.deepEqual(o.insets, { left: 16, top: 16, right: 16, bottom: 16 })
+  assert.equal(o.room, undefined)
 })
 
-test('two 20px icons 4px apart share the space between them', () => {
+test('two 20px icons 4px apart both get a full target by shifting apart', () => {
   const out = resolveTargets(
     [
       { id: 'edit', visual: { x: 100, y: 100, w: 20, h: 20 }, min: 48 },
@@ -46,18 +58,17 @@ test('two 20px icons 4px apart share the space between them', () => {
     ],
     24,
   )
-  // Each keeps its outer 14px and gets half of the 4px gap: 14 + 20 + 2 = 36.
-  near(out[0].effective.w, 36)
-  near(out[1].effective.w, 36)
-  near(out[0].effective.x + out[0].effective.w, 122)
-  near(out[1].effective.x, 122)
-  assert.equal(out[0].effective.h, 48)
-  assert.equal(out[0].status, 'reduced')
-  assert.equal(out[1].status, 'reduced')
-  assert.deepEqual(out[0].gap, { axis: 'x', other: 'delete', current: 4, needed: 28 })
+  // The line between them is halfway across the 4px gap, at x = 122.
+  assert.deepEqual(out[0].effective, { x: 74, y: 86, w: 48, h: 48 })
+  assert.deepEqual(out[1].effective, { x: 122, y: 86, w: 48, h: 48 })
+  assert.equal(out[0].status, 'ok')
+  assert.equal(out[1].status, 'ok')
+  assert.ok(out[0].shifted && out[1].shifted)
+  assert.deepEqual(out[0].insets, { left: 26, top: 14, right: 2, bottom: 14 })
+  assert.deepEqual(out[1].insets, { left: 2, top: 14, right: 26, bottom: 14 })
 })
 
-test('icons far enough apart are not cut', () => {
+test('icons far enough apart stay centred', () => {
   const out = resolveTargets(
     [
       { id: 'a', visual: { x: 0, y: 0, w: 20, h: 20 }, min: 48 },
@@ -66,11 +77,10 @@ test('icons far enough apart are not cut', () => {
     24,
   )
   assert.equal(out[0].status, 'ok')
-  assert.equal(out[1].status, 'ok')
-  assert.equal(out[0].gap, undefined)
+  assert.ok(!out[0].shifted && !out[1].shifted)
 })
 
-test('stacked rows are split vertically', () => {
+test('stacked rows shift apart vertically', () => {
   const out = resolveTargets(
     [
       { id: 'top', visual: { x: 0, y: 0, w: 200, h: 32 }, min: 44 },
@@ -78,11 +88,10 @@ test('stacked rows are split vertically', () => {
     ],
     24,
   )
-  near(out[0].effective.h, 6 + 32 + 2)
-  near(out[1].effective.y, 34)
-  assert.equal(out[0].gap?.axis, 'y')
-  assert.equal(out[0].gap?.needed, 12)
-  assert.equal(out[0].status, 'reduced')
+  assert.deepEqual(out[0].effective, { x: 0, y: -10, w: 200, h: 44 })
+  assert.deepEqual(out[1].effective, { x: 0, y: 34, w: 200, h: 44 })
+  assert.equal(out[0].status, 'ok')
+  assert.equal(out[1].status, 'ok')
 })
 
 test('a control inside another tappable is left alone', () => {
@@ -95,10 +104,10 @@ test('a control inside another tappable is left alone', () => {
   )
   assert.equal(out[0].effective.h, 48)
   assert.equal(out[1].effective.w, 48)
-  assert.equal(out[0].gap, undefined)
+  assert.ok(!out[0].shifted && !out[1].shifted)
 })
 
-test('three in a row: the middle one is cut on both sides', () => {
+test('three in a row: the outer two are full, the middle one is boxed in', () => {
   const out = resolveTargets(
     [
       { id: 'a', visual: { x: 0, y: 0, w: 24, h: 24 }, min: 48 },
@@ -107,12 +116,16 @@ test('three in a row: the middle one is cut on both sides', () => {
     ],
     24,
   )
-  near(out[1].effective.w, 4 + 24 + 4)
-  near(out[0].effective.w, 12 + 24 + 4)
+  assert.equal(out[0].status, 'ok')
+  assert.equal(out[2].status, 'ok')
+  near(out[0].effective.x + out[0].effective.w, 28)
+  near(out[2].effective.x, 60)
+  near(out[1].effective.w, 32)
   assert.equal(out[1].status, 'reduced')
+  assert.deepEqual(out[1].room, { axis: 'x', available: 32, needed: 48 })
 })
 
-test('targets below the floor are reported as small', () => {
+test('a boxed-in target below the floor is reported as small', () => {
   const out = resolveTargets(
     [
       { id: 'a', visual: { x: 0, y: 0, w: 16, h: 16 }, min: 48 },
@@ -125,15 +138,51 @@ test('targets below the floor are reported as small', () => {
   assert.equal(out[1].status, 'small')
 })
 
-test('a screen edge clips the target', () => {
+test('next to a screen edge the target shifts inward and stays full', () => {
   const [o] = resolveTargets(
     [{ id: 'close', visual: { x: 366, y: 8, w: 20, h: 20 }, min: 48, clip: { x: 0, y: 0, w: 390, h: 844 } }],
     24,
   )
-  assert.ok(o.clipped)
-  near(o.effective.w, 38) // 14 on the left, 20 visible, 4 to the edge
-  near(o.effective.h, 42) // 8 above, 20 visible, 14 below
-  assert.equal(o.status, 'reduced')
+  assert.deepEqual(o.effective, { x: 342, y: 0, w: 48, h: 48 })
+  assert.equal(o.status, 'ok')
+  assert.ok(o.shifted)
+  assert.ok(!o.clipped)
+})
+
+test('boxed in between a neighbour and the screen edge is reported as cut by the edge', () => {
+  const clip = { x: 0, y: 0, w: 390, h: 844 }
+  const out = resolveTargets(
+    [
+      { id: 'a', visual: { x: 330, y: 100, w: 20, h: 20 }, min: 48, clip },
+      { id: 'b', visual: { x: 354, y: 100, w: 20, h: 20 }, min: 48, clip },
+    ],
+    24,
+  )
+  // b has from the midline (352) to the screen edge (390): 38.
+  near(out[1].effective.w, 38)
+  assert.equal(out[1].status, 'reduced')
+  assert.ok(out[1].clipped)
+  assert.equal(out[0].status, 'ok')
+})
+
+test('a layer outside the screen is not limited by it', () => {
+  const [o] = resolveTargets(
+    [{ id: 'a', visual: { x: 500, y: 10, w: 24, h: 24 }, min: 44, clip: { x: 0, y: 0, w: 390, h: 844 } }],
+    24,
+  )
+  assert.equal(o.effective.w, 44)
+  assert.ok(!o.shifted)
+})
+
+test('layers in different groups do not affect each other', () => {
+  const out = resolveTargets(
+    [
+      { id: 'a', visual: { x: 0, y: 0, w: 20, h: 20 }, min: 48, group: 'screen-1' },
+      { id: 'b', visual: { x: 24, y: 0, w: 20, h: 20 }, min: 48, group: 'screen-2' },
+    ],
+    24,
+  )
+  assert.ok(!out[0].shifted && !out[1].shifted)
 })
 
 test('an applied container is used as the target', () => {
@@ -149,34 +198,111 @@ test('a minimum of zero switches the check off', () => {
   assert.equal(statusOf({ x: 0, y: 0, w: 10, h: 10 }, 0, 24), 'off')
 })
 
-test('exclude words only look at the last part of a component path', () => {
-  const inc = parsePatterns('button, tab')
-  const exc = parsePatterns('group, bar, label')
-  assert.ok(isTappableName(['Tab Bar/Tab'], inc, exc))
-  assert.ok(isTappableName(['Navigation bar/Back button'], inc, exc))
-  assert.ok(isTappableName(['Button/Primary'], inc, exc))
-  assert.ok(!isTappableName(['Tab bar'], inc, exc))
-  assert.ok(!isTappableName(['Button label'], inc, exc))
-})
-
-test('layers in different groups do not cut each other', () => {
+test('per-layer sizes: a larger custom target next to a default one', () => {
   const out = resolveTargets(
     [
-      { id: 'a', visual: { x: 0, y: 0, w: 20, h: 20 }, min: 48, group: 'screen-1' },
-      { id: 'b', visual: { x: 24, y: 0, w: 20, h: 20 }, min: 48, group: 'screen-2' },
+      { id: 'big', visual: { x: 100, y: 100, w: 20, h: 20 }, min: 56 },
+      { id: 'std', visual: { x: 124, y: 100, w: 20, h: 20 }, min: 44 },
     ],
     24,
   )
-  assert.equal(out[0].effective.w, 48)
-  assert.equal(out[1].effective.w, 48)
+  assert.equal(out[0].effective.w, 56)
+  assert.equal(out[1].effective.w, 44)
+  assert.equal(overlapArea(out[0].effective, out[1].effective), 0)
 })
 
-test('a layer outside the screen is not clipped by it', () => {
-  const [o] = resolveTargets(
-    [{ id: 'a', visual: { x: 500, y: 10, w: 24, h: 24 }, min: 44, clip: { x: 0, y: 0, w: 390, h: 844 } }],
+test('the gap goes to the side that needs it', () => {
+  assert.equal(divide(100, 104, 14, 14), 102) // both need more than half: split down the middle
+  assert.equal(divide(100, 146, 0, 12), 134) // the first needs nothing: it keeps none, the second takes its 12
+  assert.equal(divide(100, 146, 12, 0), 146) // the second needs nothing: the first may use the whole gap
+  assert.equal(divide(100, 110, 2, 20), 102) // the first keeps its 2, the rest goes to the second
+})
+
+test('a small icon between two large buttons gets its full target', () => {
+  const out = resolveTargets(
+    [
+      { id: 'left', visual: { x: 0, y: 0, w: 100, h: 48 }, min: 44 },
+      { id: 'icon', visual: { x: 106, y: 14, w: 20, h: 20 }, min: 44 },
+      { id: 'right', visual: { x: 146, y: 0, w: 100, h: 48 }, min: 44 },
+    ],
     24,
   )
-  assert.equal(o.effective.w, 44)
+  assert.equal(out[1].effective.w, 44)
+  assert.equal(out[1].status, 'ok')
+  assert.equal(overlapArea(out[1].effective, out[0].effective), 0)
+  assert.equal(overlapArea(out[1].effective, out[2].effective), 0)
+})
+
+test('segments that share a 1px border share only that strip', () => {
+  const out = resolveTargets(
+    [
+      { id: 'a', visual: { x: 0, y: 0, w: 20, h: 44 }, min: 44 },
+      { id: 'b', visual: { x: 19, y: 0, w: 20, h: 44 }, min: 44 },
+      { id: 'c', visual: { x: 38, y: 0, w: 20, h: 44 }, min: 44 },
+    ],
+    24,
+  )
+  near(out[1].effective.x, 19)
+  near(out[1].effective.w, 20)
+  assert.equal(out[1].status, 'small')
+  assert.ok(overlapArea(out[0].effective, out[1].effective) <= 44.01)
+})
+
+test('containers placed on top of each other are not reported as full', () => {
+  const out = resolveTargets(
+    [
+      { id: 'a', visual: { x: 12, y: 12, w: 20, h: 20 }, min: 44, fixed: { x: 0, y: 0, w: 44, h: 44 } },
+      { id: 'b', visual: { x: 36, y: 12, w: 20, h: 20 }, min: 44, fixed: { x: 24, y: 0, w: 44, h: 44 } },
+    ],
+    24,
+  )
+  assert.ok(out[0].overlaps && out[1].overlaps)
+  assert.equal(out[0].status, 'reduced')
+  assert.equal(out[1].status, 'reduced')
+})
+
+test('a layer with no height still stays inside the screen', () => {
+  const [o] = resolveTargets(
+    [{ id: 'line', visual: { x: 20, y: 4, w: 100, h: 0 }, min: 44, clip: { x: 0, y: 0, w: 390, h: 844 } }],
+    24,
+  )
+  assert.ok(o.effective.y >= 0)
   assert.equal(o.effective.h, 44)
-  assert.ok(!o.clipped)
+})
+
+// Property check over many random layouts: whatever the arrangement, the rules must hold.
+test('random layouts: targets contain their layer, never overlap, never exceed the screen', () => {
+  let seed = 12345
+  const rnd = () => {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff
+    return seed / 0x7fffffff
+  }
+  const clip: Rect = { x: 0, y: 0, w: 390, h: 844 }
+  for (let run = 0; run < 2000; run++) {
+    const visuals: Rect[] = []
+    let guard = 0
+    while (visuals.length < 2 + Math.floor(rnd() * 10) && guard++ < 500) {
+      const size = rnd() < 0.25 ? 60 + Math.floor(rnd() * 120) : 12 + Math.floor(rnd() * 40)
+      const v = { x: Math.floor(rnd() * (390 - size)), y: Math.floor(rnd() * 300), w: size, h: 12 + Math.floor(rnd() * 40) }
+      if (visuals.every((o) => overlapArea(o, v) === 0 && !contains(o, v) && !contains(v, o))) visuals.push(v)
+    }
+    const min = [40, 44, 48][run % 3]
+    const items = visuals.map((v, i) => ({ id: String(i), visual: v, min, clip }))
+    const out = resolveTargets(items, 24)
+    out.forEach((o, i) => {
+      const e = o.effective
+      assert.ok(contains(e, visuals[i]), `run ${run}: target ${i} does not contain its layer`)
+      assert.ok(!o.overlaps, `run ${run}: target ${i} is flagged as overlapping`)
+      assert.ok(Number.isFinite(e.x + e.y + e.w + e.h) && e.w > 0 && e.h > 0, `run ${run}: target ${i} has a bad size`)
+      assert.ok(e.x >= -0.01 && e.y >= -0.01 && right(e) <= 390.01 && bottom(e) <= 844.01, `run ${run}: target ${i} leaves the screen`)
+      assert.ok(e.w <= Math.max(min, visuals[i].w) + 0.01 && e.h <= Math.max(min, visuals[i].h) + 0.01, `run ${run}: target ${i} is larger than asked`)
+      for (let j = i + 1; j < out.length; j++) {
+        assert.equal(overlapArea(e, out[j].effective), 0, `run ${run}: targets ${i} and ${j} overlap`)
+      }
+      // No target may cover another layer: a tap on a visible layer must reach that layer.
+      visuals.forEach((v, j) => {
+        if (j !== i) assert.equal(overlapArea(e, v), 0, `run ${run}: target ${i} covers layer ${j}`)
+      })
+    })
+  }
 })

@@ -62,87 +62,139 @@
     const h = Math.max(visual.h, min);
     return { x: visual.x - (w - visual.w) / 2, y: visual.y - (h - visual.h) / 2, w, h };
   }
+  function touches(a, b) {
+    return a.x <= right(b) + EPS && right(a) >= b.x - EPS && a.y <= bottom(b) + EPS && bottom(a) >= b.y - EPS;
+  }
+  function divide(firstEdge, secondEdge, firstNeed, secondNeed) {
+    const gap = secondEdge - firstEdge;
+    if (gap <= 0) return (firstEdge + secondEdge) / 2;
+    const half = gap / 2;
+    const a = Math.max(0, firstNeed);
+    const b = Math.max(0, secondNeed);
+    if (a <= half) return firstEdge + Math.min(gap, Math.max(a, gap - b));
+    if (b <= half) return secondEdge - b;
+    return firstEdge + half;
+  }
   function union(a, b) {
     const x = Math.min(a.x, b.x);
     const y = Math.min(a.y, b.y);
     return { x, y, w: Math.max(right(a), right(b)) - x, h: Math.max(bottom(a), bottom(b)) - y };
   }
-  function intersect(a, b) {
-    const x = Math.max(a.x, b.x);
-    const y = Math.max(a.y, b.y);
-    return { x, y, w: Math.max(0, Math.min(right(a), right(b)) - x), h: Math.max(0, Math.min(bottom(a), bottom(b)) - y) };
-  }
   function resolveTargets(items, floor) {
-    const out = items.map((it) => {
-      let desired = it.fixed ? union(it.fixed, it.visual) : expand(it.visual, it.min);
-      let clipped = false;
-      if (it.clip && overlapArea(it.visual, it.clip) > 0) {
-        const c = union(intersect(desired, it.clip), intersect(it.visual, it.clip));
-        clipped = c.w < desired.w - EPS || c.h < desired.h - EPS;
-        desired = c;
+    const work = items.map((it) => {
+      const base = it.fixed ? union(it.fixed, it.visual) : it.visual;
+      const wk = {
+        base,
+        w: Math.max(base.w, it.min),
+        h: Math.max(base.h, it.min),
+        loX: -Infinity,
+        hiX: Infinity,
+        loY: -Infinity,
+        hiY: Infinity,
+        rect: __spreadValues({}, base)
+      };
+      if (it.clip && touches(base, it.clip)) {
+        wk.loX = Math.min(it.clip.x, base.x);
+        wk.hiX = Math.max(right(it.clip), right(base));
+        wk.loY = Math.min(it.clip.y, base.y);
+        wk.hiY = Math.max(bottom(it.clip), bottom(base));
       }
-      return { id: it.id, desired, effective: __spreadValues({}, desired), status: "ok", clipped };
+      return wk;
     });
-    const pairs = [];
+    const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
+    const place = (wk) => {
+      const w = Math.min(wk.w, wk.hiX - wk.loX);
+      const h = Math.min(wk.h, wk.hiY - wk.loY);
+      wk.rect = {
+        x: clamp(wk.base.x - (w - wk.base.w) / 2, wk.loX, wk.hiX - w),
+        y: clamp(wk.base.y - (h - wk.base.h) / 2, wk.loY, wk.hiY - h),
+        w,
+        h
+      };
+    };
+    for (let round = 0; round < 12; round++) {
+      work.forEach(place);
+      const pairs = [];
+      for (let a = 0; a < items.length; a++) {
+        for (let b = a + 1; b < items.length; b++) {
+          if ((items[a].group || "") !== (items[b].group || "")) continue;
+          const va = work[a].base;
+          const vb = work[b].base;
+          if (contains(va, vb) || contains(vb, va)) continue;
+          if (overlapArea(work[a].rect, work[b].rect) <= overlapArea(items[a].visual, items[b].visual) + EPS) continue;
+          const gx = Math.max(vb.x - right(va), va.x - right(vb));
+          const gy = Math.max(vb.y - bottom(va), va.y - bottom(vb));
+          pairs.push({ a, b, axis: gx >= gy ? "x" : "y", gap: Math.max(gx, gy) });
+        }
+      }
+      if (!pairs.length) break;
+      pairs.sort((p, q) => p.gap - q.gap);
+      const before = work.map((w) => `${w.loX},${w.hiX},${w.loY},${w.hiY}`).join("|");
+      for (const p of pairs) {
+        const va = work[p.a].base;
+        const vb = work[p.b].base;
+        if (p.axis === "x") {
+          const first = va.x <= vb.x ? work[p.a] : work[p.b];
+          const second = first === work[p.a] ? work[p.b] : work[p.a];
+          const line = divide(right(first.base), second.base.x, (first.w - first.base.w) / 2, (second.w - second.base.w) / 2);
+          first.hiX = Math.min(first.hiX, Math.max(line, right(first.base)));
+          second.loX = Math.max(second.loX, Math.min(line, second.base.x));
+        } else {
+          const first = va.y <= vb.y ? work[p.a] : work[p.b];
+          const second = first === work[p.a] ? work[p.b] : work[p.a];
+          const line = divide(bottom(first.base), second.base.y, (first.h - first.base.h) / 2, (second.h - second.base.h) / 2);
+          first.hiY = Math.min(first.hiY, Math.max(line, bottom(first.base)));
+          second.loY = Math.max(second.loY, Math.min(line, second.base.y));
+        }
+      }
+      if (work.map((w) => `${w.loX},${w.hiX},${w.loY},${w.hiY}`).join("|") === before) break;
+    }
+    work.forEach(place);
+    const overlapping = items.map(() => false);
     for (let a = 0; a < items.length; a++) {
       for (let b = a + 1; b < items.length; b++) {
         if ((items[a].group || "") !== (items[b].group || "")) continue;
-        const va = items[a].visual;
-        const vb = items[b].visual;
+        const va = work[a].base;
+        const vb = work[b].base;
         if (contains(va, vb) || contains(vb, va)) continue;
-        if (overlapArea(va, vb) > 0) continue;
-        const gx = Math.max(vb.x - right(va), va.x - right(vb));
-        const gy = Math.max(vb.y - bottom(va), va.y - bottom(vb));
-        const axis = gx >= gy ? "x" : "y";
-        pairs.push({ a, b, axis, gap: Math.max(gx, gy) });
+        if (overlapArea(work[a].rect, work[b].rect) > overlapArea(items[a].visual, items[b].visual) + EPS) overlapping[a] = overlapping[b] = true;
       }
     }
-    pairs.sort((p, q) => p.gap - q.gap);
-    for (const p of pairs) {
-      const ea = out[p.a].effective;
-      const eb = out[p.b].effective;
-      if (overlapArea(ea, eb) === 0) continue;
-      const va = items[p.a].visual;
-      const vb = items[p.b].visual;
-      if (p.axis === "x") {
-        const aFirst = va.x <= vb.x;
-        const first = aFirst ? p.a : p.b;
-        const second = aFirst ? p.b : p.a;
-        const mid = (right(items[first].visual) + items[second].visual.x) / 2;
-        const f = out[first].effective;
-        const s = out[second].effective;
-        if (right(f) > mid) f.w = Math.max(0, mid - f.x);
-        if (s.x < mid) {
-          s.w = Math.max(0, right(s) - mid);
-          s.x = mid;
+    return items.map((it, i) => {
+      const wk = work[i];
+      const r = wk.rect;
+      let status = statusOf(r, it.min, floor);
+      if (overlapping[i] && status === "ok") status = "reduced";
+      const out = {
+        id: it.id,
+        desired: expand(it.visual, it.min),
+        effective: r,
+        status,
+        clipped: false,
+        overlaps: overlapping[i],
+        shifted: Math.abs(r.x + r.w / 2 - (wk.base.x + wk.base.w / 2)) > EPS || Math.abs(r.y + r.h / 2 - (wk.base.y + wk.base.h / 2)) > EPS,
+        insets: {
+          left: Math.max(0, it.visual.x - r.x),
+          top: Math.max(0, it.visual.y - r.y),
+          right: Math.max(0, right(r) - right(it.visual)),
+          bottom: Math.max(0, bottom(r) - bottom(it.visual))
         }
-        const needed = Math.max(0, (out[first].desired.w - items[first].visual.w) / 2) + Math.max(0, (out[second].desired.w - items[second].visual.w) / 2);
-        noteGap(out[first], { axis: "x", other: items[second].id, current: p.gap, needed });
-        noteGap(out[second], { axis: "x", other: items[first].id, current: p.gap, needed });
-      } else {
-        const aFirst = va.y <= vb.y;
-        const first = aFirst ? p.a : p.b;
-        const second = aFirst ? p.b : p.a;
-        const mid = (bottom(items[first].visual) + items[second].visual.y) / 2;
-        const f = out[first].effective;
-        const s = out[second].effective;
-        if (bottom(f) > mid) f.h = Math.max(0, mid - f.y);
-        if (s.y < mid) {
-          s.h = Math.max(0, bottom(s) - mid);
-          s.y = mid;
+      };
+      if (status === "reduced" || status === "small") {
+        const tightX = r.w < wk.w - EPS;
+        const tightY = r.h < wk.h - EPS;
+        if (tightX || tightY) {
+          const useX = tightX && (!tightY || wk.w - r.w >= wk.h - r.h);
+          out.room = useX ? { axis: "x", available: r.w, needed: wk.w } : { axis: "y", available: r.h, needed: wk.h };
         }
-        const needed = Math.max(0, (out[first].desired.h - items[first].visual.h) / 2) + Math.max(0, (out[second].desired.h - items[second].visual.h) / 2);
-        noteGap(out[first], { axis: "y", other: items[second].id, current: p.gap, needed });
-        noteGap(out[second], { axis: "y", other: items[first].id, current: p.gap, needed });
+        if (it.clip) {
+          const c = it.clip;
+          const atEdge = (v, edge) => Math.abs(v - edge) < EPS;
+          out.clipped = tightX && (atEdge(r.x, c.x) || atEdge(right(r), right(c))) || tightY && (atEdge(r.y, c.y) || atEdge(bottom(r), bottom(c)));
+        }
       }
-    }
-    out.forEach((o, i) => {
-      o.status = statusOf(o.effective, items[i].min, floor);
+      return out;
     });
-    return out;
-  }
-  function noteGap(o, hint) {
-    if (!o.gap || hint.needed - hint.current > o.gap.needed - o.gap.current) o.gap = hint;
   }
   function statusOf(effective, min, floor) {
     if (!(min > 0)) return "off";
@@ -159,6 +211,8 @@
   var KEY_OVERLAY = "tt-overlay";
   var KEY_WRAPPER = "tt-wrapper";
   var KEY_MARK = "tt-mark";
+  var KEY_SIZE = "tt-size";
+  var KEY_COMPONENTS = "tt-components";
   var SETTINGS_KEY = "touch-target-settings-v1";
   var DEFAULTS = {
     variableName: "touchTarget/min",
@@ -204,7 +258,13 @@
     }
     return token;
   }
+  function customSizeOf(node) {
+    const v = Number(node.getPluginData(KEY_SIZE));
+    return v > 0 ? v : 0;
+  }
   function minFor(node) {
+    const custom = customSizeOf(node);
+    if (custom) return custom;
     if (token.variable) {
       try {
         const v = token.variable.resolveForConsumer(node).value;
@@ -259,21 +319,26 @@
     const p = node.parent;
     return !!p && (p.type === "PAGE" || p.type === "SECTION") && node.width >= 320 && node.height >= 480;
   }
-  async function namesOf(node) {
+  var componentMarks = {};
+  function loadComponentMarks() {
+    try {
+      componentMarks = JSON.parse(figma.root.getPluginData(KEY_COMPONENTS) || "{}");
+    } catch (e) {
+      componentMarks = {};
+    }
+  }
+  async function identityOf(node) {
     if (node.type === "INSTANCE") {
-      const names = [node.name];
       const main = await node.getMainComponentAsync();
-      if (main) {
-        const set = main.parent && main.parent.type === "COMPONENT_SET" ? main.parent : null;
-        names.push(set ? set.name : main.name);
-      }
-      return names;
+      if (!main) return { names: [node.name], key: "" };
+      const set = main.parent && main.parent.type === "COMPONENT_SET" ? main.parent : null;
+      return { names: [set ? set.name : main.name], key: set ? set.key : main.key };
     }
     if (node.type === "COMPONENT") {
       const set = node.parent && node.parent.type === "COMPONENT_SET" ? node.parent : null;
-      return [set ? set.name : node.name];
+      return { names: [set ? set.name : node.name], key: set ? set.key : node.key };
     }
-    if (settings.matchLayerNames && (node.type === "FRAME" || node.type === "GROUP")) return [node.name];
+    if (settings.matchLayerNames && (node.type === "FRAME" || node.type === "GROUP")) return { names: [node.name], key: "" };
     return null;
   }
   function isWrapper(node) {
@@ -291,10 +356,12 @@
         let reason = null;
         if (mark === "yes") reason = "marked";
         else if (mark !== "no" && !isScreen(node)) {
-          if (hasTapReaction(node)) reason = "prototype";
-          else {
-            const names = await namesOf(node);
-            if (names && isTappableName(names, include, exclude)) reason = "name";
+          const identity = await identityOf(node);
+          const forComponent = identity && identity.key ? componentMarks[identity.key] : void 0;
+          if (forComponent === "yes") reason = "component";
+          else if (forComponent !== "no") {
+            if (hasTapReaction(node)) reason = "prototype";
+            else if (identity && isTappableName(identity.names, include, exclude)) reason = "name";
           }
         }
         if (reason && node.absoluteBoundingBox) {
@@ -354,11 +421,39 @@
     }
     return { group: top.id, screen };
   }
+  function contextRootOf(node) {
+    let top = node;
+    let p = node;
+    while (p && p.type !== "PAGE" && p.type !== "DOCUMENT") {
+      if (p.type === "COMPONENT") return p;
+      if (p.type !== "SECTION") top = p;
+      p = p.parent;
+    }
+    return top;
+  }
+  function isWithin(node, ids) {
+    let p = node;
+    while (p) {
+      if (ids.has(p.id)) return true;
+      p = p.parent;
+    }
+    return false;
+  }
   async function scan() {
     await findToken(false);
     const roots = await scopeRoots();
-    const found = await collect(roots);
-    const inputs = found.map((f) => {
+    const contexts = [];
+    const seenContext = /* @__PURE__ */ new Set();
+    for (const r of roots) {
+      const c = contextRootOf(r);
+      if (!seenContext.has(c.id)) {
+        seenContext.add(c.id);
+        contexts.push(c);
+      }
+    }
+    const seen = /* @__PURE__ */ new Set();
+    const all = (await collect(contexts)).filter((f) => seen.has(f.node.id) ? false : (seen.add(f.node.id), true));
+    const inputs = all.map((f) => {
       const ctx = contextOf(f.node);
       return {
         id: f.node.id,
@@ -369,23 +464,28 @@
         group: ctx.group
       };
     });
-    const outs = resolveTargets(inputs, settings.floor);
-    const nameById = {};
-    found.forEach((f) => nameById[f.node.id] = f.node.name);
-    const rows = found.map((f, i) => {
-      const o = outs[i];
+    const allOuts = resolveTargets(inputs, settings.floor);
+    const rootIds = new Set(roots.map((r) => r.id));
+    const found = [];
+    const outs = [];
+    const rows = [];
+    all.forEach((f, i) => {
+      if (!isWithin(f.node, rootIds)) return;
+      const o = allOuts[i];
       const notes = [];
-      if (o.status !== "ok" && o.status !== "off") {
-        if (o.gap && o.gap.needed > o.gap.current) {
-          const dir = o.gap.axis === "x" ? "side" : "row";
-          notes.push(
-            `Shares space with "${nameById[o.gap.other]}" (${dir}). Gap is ${fmt(o.gap.current)}, a full target needs ${fmt(o.gap.needed)}.`
-          );
+      if (o.status === "reduced" || o.status === "small") {
+        if (o.room) {
+          const what = o.room.axis === "x" ? "wide" : "tall";
+          notes.push(`Boxed in: only ${fmt(o.room.available)} of ${fmt(o.room.needed)} ${what} fits${o.clipped ? " before the screen edge" : " between its neighbours"}.`);
         }
-        if (o.clipped) notes.push("Cut by the screen edge.");
+      } else if (o.shifted) {
+        notes.push("Shifted off-centre to make room.");
       }
-      if (f.insideInstance) notes.push("Inside a component instance: a container can only be added in the main component.");
-      return {
+      if (customSizeOf(f.node)) notes.push(`Custom size ${fmt(inputs[i].min)}.`);
+      const e = o.insets;
+      found.push(f);
+      outs.push(o);
+      rows.push({
         id: f.node.id,
         name: f.node.name,
         reason: f.reason,
@@ -394,9 +494,10 @@
         min: inputs[i].min,
         status: o.status,
         note: notes.join(" "),
+        extends: `left ${fmt(e.left)} \xB7 right ${fmt(e.right)} \xB7 top ${fmt(e.top)} \xB7 bottom ${fmt(e.bottom)}`,
         wrapped: !!f.wrapper,
         insideInstance: f.insideInstance
-      };
+      });
     });
     return { roots, found, outs, rows };
   }
@@ -615,9 +716,23 @@
     }
     return res;
   }
-  function markSelection(value) {
+  async function markSelection(value, wholeComponent) {
     const sel = currentSelection();
     if (!sel.length) return "Select one or more layers first.";
+    const what = value === "yes" ? "tappable" : value === "no" ? "not tappable" : "automatic";
+    if (wholeComponent) {
+      const names = [];
+      for (const n of sel) {
+        const identity = await identityOf(n);
+        if (!identity || !identity.key) continue;
+        if (value) componentMarks[identity.key] = value;
+        else delete componentMarks[identity.key];
+        if (names.indexOf(identity.names[0]) < 0) names.push(identity.names[0]);
+      }
+      if (!names.length) return "None of the selected layers is a component instance.";
+      figma.root.setPluginData(KEY_COMPONENTS, JSON.stringify(componentMarks));
+      return `Every "${names.join('", "')}" in this file is now ${what}.`;
+    }
     let done = 0;
     for (const n of sel) {
       try {
@@ -626,8 +741,20 @@
       } catch (e) {
       }
     }
-    const what = value === "yes" ? "tappable" : value === "no" ? "not tappable" : "automatic";
     return `${done} layer${done === 1 ? "" : "s"} set to ${what}.`;
+  }
+  function setCustomSize(value) {
+    const sel = currentSelection();
+    if (!sel.length) return "Select one or more layers first.";
+    let done = 0;
+    for (const n of sel) {
+      try {
+        n.setPluginData(KEY_SIZE, value > 0 ? String(value) : "");
+        done++;
+      } catch (e) {
+      }
+    }
+    return value > 0 ? `Target size ${fmt(value)} set on ${done} layer${done === 1 ? "" : "s"}.` : `${done} layer${done === 1 ? "" : "s"} back to the token size.`;
   }
   function setMode(modeId) {
     if (!token.collection) return "No token collection found.";
@@ -814,10 +941,18 @@
     return 'Demo added. The screen is selected: press "Show targets".';
   }
   var overlayOn = false;
+  var lastDrawn = "";
   async function refresh(message) {
     const s = await scan();
-    if (overlayOn) drawOverlay(s);
+    if (overlayOn) {
+      const print = s.outs.map((o) => `${o.id}:${o.effective.x},${o.effective.y},${o.effective.w},${o.effective.h},${o.status}`).join("|");
+      if (print !== lastDrawn || !overlayRef || overlayRef.removed) {
+        drawOverlay(s);
+        lastDrawn = print;
+      }
+    }
     const count = (st) => s.rows.filter((r) => r.status === st).length;
+    const sel = currentSelection();
     figma.ui.postMessage({
       type: "state",
       settings,
@@ -834,7 +969,13 @@
         total: s.rows.length,
         ok: count("ok"),
         reduced: count("reduced"),
-        small: count("small")
+        small: count("small"),
+        containers: s.rows.filter((r) => r.wrapped).length
+      },
+      selected: {
+        count: sel.length,
+        customSize: sel.length ? customSizeOf(sel[0]) : 0,
+        hasComponent: sel.some((n) => n.type === "INSTANCE" || n.type === "COMPONENT")
       },
       rows: s.rows
     });
@@ -850,6 +991,7 @@
       case "init": {
         const saved = await figma.clientStorage.getAsync(SETTINGS_KEY);
         settings = cleanSettings(__spreadValues(__spreadValues({}, DEFAULTS), saved || {}));
+        loadComponentMarks();
         removeOverlay();
         await refresh();
         break;
@@ -866,12 +1008,14 @@
         await refresh();
         break;
       }
-      case "selection": {
+      case "selection":
+      case "live": {
         await refresh();
         break;
       }
       case "overlay": {
         overlayOn = !overlayOn;
+        lastDrawn = "";
         if (!overlayOn) removeOverlay();
         await refresh();
         break;
@@ -902,7 +1046,11 @@
         break;
       }
       case "mark": {
-        await refresh(markSelection(msg.value));
+        await refresh(await markSelection(msg.value, msg.component === true));
+        break;
+      }
+      case "size": {
+        await refresh(setCustomSize(Number(msg.value)));
         break;
       }
       case "create-tokens": {
@@ -940,7 +1088,7 @@
       }
     });
   }
-  figma.showUI(__html__, { width: 340, height: 620, themeColors: true });
+  figma.showUI(__html__, { width: 320, height: 520, themeColors: true });
   figma.ui.onmessage = (msg) => enqueue(msg);
   var selectionTimer;
   figma.on("selectionchange", () => {
@@ -948,10 +1096,25 @@
     if (selectionTimer !== void 0) clearTimeout(selectionTimer);
     selectionTimer = setTimeout(() => enqueue({ type: "selection" }), 200);
   });
+  var liveTimer;
+  function onNodeChange() {
+    if (!overlayOn) return;
+    if (liveTimer !== void 0) clearTimeout(liveTimer);
+    liveTimer = setTimeout(() => enqueue({ type: "live" }), 350);
+  }
+  var watchedPage = null;
+  function watchCurrentPage() {
+    if (watchedPage) watchedPage.off("nodechange", onNodeChange);
+    watchedPage = figma.currentPage;
+    watchedPage.on("nodechange", onNodeChange);
+  }
+  watchCurrentPage();
   figma.on("currentpagechange", () => {
     overlayOn = false;
+    lastDrawn = "";
     removeOverlay();
     scopeIds = [];
+    watchCurrentPage();
     enqueue({ type: "selection" });
   });
   figma.on("close", () => {

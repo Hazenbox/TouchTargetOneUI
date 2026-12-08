@@ -7,6 +7,8 @@ import { Rect, Status, TargetIn, TargetOut, fmt, isTappableName, parsePatterns, 
 const KEY_OVERLAY = 'tt-overlay' // on the overlay frame
 const KEY_WRAPPER = 'tt-wrapper' // on an applied container
 const KEY_MARK = 'tt-mark' // 'yes' | 'no' on a layer the designer marked by hand
+const KEY_SIZE = 'tt-size' // a custom target size on one layer
+const KEY_COMPONENTS = 'tt-components' // on the document: component key -> 'yes' | 'no'
 const SETTINGS_KEY = 'touch-target-settings-v1'
 
 interface Settings {
@@ -86,7 +88,15 @@ async function findToken(force: boolean): Promise<Token> {
   return token
 }
 
+function customSizeOf(node: SceneNode): number {
+  const v = Number(node.getPluginData(KEY_SIZE))
+  return v > 0 ? v : 0
+}
+
 function minFor(node: SceneNode): number {
+  // A size the designer set on this one layer wins over the token.
+  const custom = customSizeOf(node)
+  if (custom) return custom
   if (token.variable) {
     try {
       const v = token.variable.resolveForConsumer(node).value
@@ -133,7 +143,7 @@ async function createTokens(): Promise<string> {
 // Finding tappable layers
 // ---------------------------------------------------------------------------
 
-type Reason = 'name' | 'prototype' | 'marked'
+type Reason = 'name' | 'prototype' | 'marked' | 'component'
 
 interface Found {
   node: SceneNode
@@ -165,22 +175,41 @@ function isScreen(node: SceneNode): boolean {
   return !!p && (p.type === 'PAGE' || p.type === 'SECTION') && node.width >= 320 && node.height >= 480
 }
 
-async function namesOf(node: SceneNode): Promise<string[] | null> {
+/** Components the designer marked for the whole file, by library key. */
+let componentMarks: { [key: string]: 'yes' | 'no' } = {}
+
+function loadComponentMarks(): void {
+  try {
+    componentMarks = JSON.parse(figma.root.getPluginData(KEY_COMPONENTS) || '{}')
+  } catch (e) {
+    componentMarks = {}
+  }
+}
+
+interface Identity {
+  /** Names to match against the patterns. */
+  names: string[]
+  /** The library key of the component (or its set), when the layer is one. */
+  key: string
+}
+
+/**
+ * What a layer is, judged by the component it comes from and not by its layer name:
+ * a Button instance renamed to "ABCD" is still the Button component.
+ */
+async function identityOf(node: SceneNode): Promise<Identity | null> {
   if (node.type === 'INSTANCE') {
-    const names = [node.name]
     const main = await node.getMainComponentAsync()
-    if (main) {
-      const set = main.parent && main.parent.type === 'COMPONENT_SET' ? main.parent : null
-      // For a variant, use the set's name: variant names ("Has link=false") cause false matches.
-      names.push(set ? set.name : main.name)
-    }
-    return names
+    if (!main) return { names: [node.name], key: '' }
+    const set = main.parent && main.parent.type === 'COMPONENT_SET' ? main.parent : null
+    // For a variant, use the set's name: variant names ("Has link=false") cause false matches.
+    return { names: [set ? set.name : main.name], key: set ? set.key : main.key }
   }
   if (node.type === 'COMPONENT') {
     const set = node.parent && node.parent.type === 'COMPONENT_SET' ? node.parent : null
-    return [set ? set.name : node.name]
+    return { names: [set ? set.name : node.name], key: set ? set.key : node.key }
   }
-  if (settings.matchLayerNames && (node.type === 'FRAME' || node.type === 'GROUP')) return [node.name]
+  if (settings.matchLayerNames && (node.type === 'FRAME' || node.type === 'GROUP')) return { names: [node.name], key: '' }
   return null
 }
 
@@ -202,10 +231,13 @@ async function collect(roots: readonly SceneNode[]): Promise<Found[]> {
       let reason: Reason | null = null
       if (mark === 'yes') reason = 'marked'
       else if (mark !== 'no' && !isScreen(node)) {
-        if (hasTapReaction(node)) reason = 'prototype'
-        else {
-          const names = await namesOf(node)
-          if (names && isTappableName(names, include, exclude)) reason = 'name'
+        // Order: a choice made for the whole component, then prototype taps, then the name patterns.
+        const identity = await identityOf(node)
+        const forComponent = identity && identity.key ? componentMarks[identity.key] : undefined
+        if (forComponent === 'yes') reason = 'component'
+        else if (forComponent !== 'no') {
+          if (hasTapReaction(node)) reason = 'prototype'
+          else if (identity && isTappableName(identity.names, include, exclude)) reason = 'name'
         }
       }
       if (reason && node.absoluteBoundingBox) {
@@ -293,6 +325,7 @@ interface Row {
   min: number
   status: Status
   note: string
+  extends: string
   wrapped: boolean
   insideInstance: boolean
 }
@@ -304,11 +337,46 @@ interface Scan {
   rows: Row[]
 }
 
+/** The area whose layers compete for space with a selected layer: its main component, else its top-level frame. */
+function contextRootOf(node: SceneNode): SceneNode {
+  let top: SceneNode = node
+  let p: BaseNode | null = node
+  while (p && p.type !== 'PAGE' && p.type !== 'DOCUMENT') {
+    if (p.type === 'COMPONENT') return p
+    if (p.type !== 'SECTION') top = p as SceneNode
+    p = p.parent
+  }
+  return top
+}
+
+function isWithin(node: BaseNode, ids: Set<string>): boolean {
+  let p: BaseNode | null = node
+  while (p) {
+    if (ids.has(p.id)) return true
+    p = p.parent
+  }
+  return false
+}
+
 async function scan(): Promise<Scan> {
   await findToken(false)
   const roots = await scopeRoots()
-  const found = await collect(roots)
-  const inputs: TargetIn[] = found.map((f) => {
+
+  // Neighbours matter even when they are not selected, so look at the whole screen
+  // (or main component) around the selection, then report only what was selected.
+  const contexts: SceneNode[] = []
+  const seenContext = new Set<string>()
+  for (const r of roots) {
+    const c = contextRootOf(r)
+    if (!seenContext.has(c.id)) {
+      seenContext.add(c.id)
+      contexts.push(c)
+    }
+  }
+  const seen = new Set<string>()
+  const all = (await collect(contexts)).filter((f) => (seen.has(f.node.id) ? false : (seen.add(f.node.id), true)))
+
+  const inputs: TargetIn[] = all.map((f) => {
     const ctx = contextOf(f.node)
     return {
       id: f.node.id,
@@ -319,24 +387,29 @@ async function scan(): Promise<Scan> {
       group: ctx.group,
     }
   })
-  const outs = resolveTargets(inputs, settings.floor)
-  const nameById: { [id: string]: string } = {}
-  found.forEach((f) => (nameById[f.node.id] = f.node.name))
+  const allOuts = resolveTargets(inputs, settings.floor)
 
-  const rows: Row[] = found.map((f, i) => {
-    const o = outs[i]
+  const rootIds = new Set(roots.map((r) => r.id))
+  const found: Found[] = []
+  const outs: TargetOut[] = []
+  const rows: Row[] = []
+  all.forEach((f, i) => {
+    if (!isWithin(f.node, rootIds)) return
+    const o = allOuts[i]
     const notes: string[] = []
-    if (o.status !== 'ok' && o.status !== 'off') {
-      if (o.gap && o.gap.needed > o.gap.current) {
-        const dir = o.gap.axis === 'x' ? 'side' : 'row'
-        notes.push(
-          `Shares space with "${nameById[o.gap.other]}" (${dir}). Gap is ${fmt(o.gap.current)}, a full target needs ${fmt(o.gap.needed)}.`,
-        )
+    if (o.status === 'reduced' || o.status === 'small') {
+      if (o.room) {
+        const what = o.room.axis === 'x' ? 'wide' : 'tall'
+        notes.push(`Boxed in: only ${fmt(o.room.available)} of ${fmt(o.room.needed)} ${what} fits${o.clipped ? ' before the screen edge' : ' between its neighbours'}.`)
       }
-      if (o.clipped) notes.push('Cut by the screen edge.')
+    } else if (o.shifted) {
+      notes.push('Shifted off-centre to make room.')
     }
-    if (f.insideInstance) notes.push('Inside a component instance: a container can only be added in the main component.')
-    return {
+    if (customSizeOf(f.node)) notes.push(`Custom size ${fmt(inputs[i].min)}.`)
+    const e = o.insets
+    found.push(f)
+    outs.push(o)
+    rows.push({
       id: f.node.id,
       name: f.node.name,
       reason: f.reason,
@@ -345,9 +418,10 @@ async function scan(): Promise<Scan> {
       min: inputs[i].min,
       status: o.status,
       note: notes.join(' '),
+      extends: `left ${fmt(e.left)} · right ${fmt(e.right)} · top ${fmt(e.top)} · bottom ${fmt(e.bottom)}`,
       wrapped: !!f.wrapper,
       insideInstance: f.insideInstance,
-    }
+    })
   })
   return { roots, found, outs, rows }
 }
@@ -649,9 +723,26 @@ function removeContainers(roots: readonly SceneNode[]): RemoveResult {
 // Marking, modes, demo
 // ---------------------------------------------------------------------------
 
-function markSelection(value: 'yes' | 'no' | ''): string {
+async function markSelection(value: 'yes' | 'no' | '', wholeComponent: boolean): Promise<string> {
   const sel = currentSelection()
   if (!sel.length) return 'Select one or more layers first.'
+  const what = value === 'yes' ? 'tappable' : value === 'no' ? 'not tappable' : 'automatic'
+
+  if (wholeComponent) {
+    // Remember the choice for the component itself, so every copy in this file follows it.
+    const names: string[] = []
+    for (const n of sel) {
+      const identity = await identityOf(n)
+      if (!identity || !identity.key) continue
+      if (value) componentMarks[identity.key] = value
+      else delete componentMarks[identity.key]
+      if (names.indexOf(identity.names[0]) < 0) names.push(identity.names[0])
+    }
+    if (!names.length) return 'None of the selected layers is a component instance.'
+    figma.root.setPluginData(KEY_COMPONENTS, JSON.stringify(componentMarks))
+    return `Every "${names.join('", "')}" in this file is now ${what}.`
+  }
+
   let done = 0
   for (const n of sel) {
     try {
@@ -661,8 +752,24 @@ function markSelection(value: 'yes' | 'no' | ''): string {
       // Some layers inside instances cannot be written to.
     }
   }
-  const what = value === 'yes' ? 'tappable' : value === 'no' ? 'not tappable' : 'automatic'
   return `${done} layer${done === 1 ? '' : 's'} set to ${what}.`
+}
+
+function setCustomSize(value: number): string {
+  const sel = currentSelection()
+  if (!sel.length) return 'Select one or more layers first.'
+  let done = 0
+  for (const n of sel) {
+    try {
+      n.setPluginData(KEY_SIZE, value > 0 ? String(value) : '')
+      done++
+    } catch (e) {
+      // Some layers inside instances cannot be written to.
+    }
+  }
+  return value > 0
+    ? `Target size ${fmt(value)} set on ${done} layer${done === 1 ? '' : 's'}.`
+    : `${done} layer${done === 1 ? '' : 's'} back to the token size.`
 }
 
 function setMode(modeId: string): string {
@@ -878,11 +985,21 @@ async function insertDemo(): Promise<string> {
 // ---------------------------------------------------------------------------
 
 let overlayOn = false
+let lastDrawn = ''
 
 async function refresh(message?: string): Promise<void> {
   const s = await scan()
-  if (overlayOn) drawOverlay(s)
+  if (overlayOn) {
+    // Redraw only when something really changed. Drawing itself fires change events,
+    // and this check is what stops those from looping.
+    const print = s.outs.map((o) => `${o.id}:${o.effective.x},${o.effective.y},${o.effective.w},${o.effective.h},${o.status}`).join('|')
+    if (print !== lastDrawn || !overlayRef || overlayRef.removed) {
+      drawOverlay(s)
+      lastDrawn = print
+    }
+  }
   const count = (st: Status) => s.rows.filter((r) => r.status === st).length
+  const sel = currentSelection()
   figma.ui.postMessage({
     type: 'state',
     settings,
@@ -900,6 +1017,12 @@ async function refresh(message?: string): Promise<void> {
       ok: count('ok'),
       reduced: count('reduced'),
       small: count('small'),
+      containers: s.rows.filter((r) => r.wrapped).length,
+    },
+    selected: {
+      count: sel.length,
+      customSize: sel.length ? customSizeOf(sel[0]) : 0,
+      hasComponent: sel.some((n) => n.type === 'INSTANCE' || n.type === 'COMPONENT'),
     },
     rows: s.rows,
   })
@@ -918,6 +1041,7 @@ async function handle(msg: { type: string; [k: string]: unknown }): Promise<void
     case 'init': {
       const saved = (await figma.clientStorage.getAsync(SETTINGS_KEY)) as Partial<Settings> | undefined
       settings = cleanSettings({ ...DEFAULTS, ...(saved || {}) })
+      loadComponentMarks()
       removeOverlay() // one left behind by a crash
       await refresh()
       break
@@ -934,12 +1058,14 @@ async function handle(msg: { type: string; [k: string]: unknown }): Promise<void
       await refresh()
       break
     }
-    case 'selection': {
+    case 'selection':
+    case 'live': {
       await refresh()
       break
     }
     case 'overlay': {
       overlayOn = !overlayOn
+      lastDrawn = ''
       if (!overlayOn) removeOverlay()
       await refresh()
       break
@@ -970,7 +1096,11 @@ async function handle(msg: { type: string; [k: string]: unknown }): Promise<void
       break
     }
     case 'mark': {
-      await refresh(markSelection(msg.value as 'yes' | 'no' | ''))
+      await refresh(await markSelection(msg.value as 'yes' | 'no' | '', msg.component === true))
+      break
+    }
+    case 'size': {
+      await refresh(setCustomSize(Number(msg.value)))
       break
     }
     case 'create-tokens': {
@@ -1013,7 +1143,7 @@ function enqueue(msg: { type: string; [k: string]: unknown }): void {
   })
 }
 
-figma.showUI(__html__, { width: 340, height: 620, themeColors: true })
+figma.showUI(__html__, { width: 320, height: 520, themeColors: true })
 
 figma.ui.onmessage = (msg: { type: string; [k: string]: unknown }) => enqueue(msg)
 
@@ -1024,10 +1154,28 @@ figma.on('selectionchange', () => {
   selectionTimer = setTimeout(() => enqueue({ type: 'selection' }), 200) as unknown as number
 })
 
+// While targets are shown, keep them in step with the design: swapping, moving or
+// resizing a layer redraws them shortly after.
+let liveTimer: number | undefined
+function onNodeChange(): void {
+  if (!overlayOn) return
+  if (liveTimer !== undefined) clearTimeout(liveTimer)
+  liveTimer = setTimeout(() => enqueue({ type: 'live' }), 350) as unknown as number
+}
+let watchedPage: PageNode | null = null
+function watchCurrentPage(): void {
+  if (watchedPage) watchedPage.off('nodechange', onNodeChange)
+  watchedPage = figma.currentPage
+  watchedPage.on('nodechange', onNodeChange)
+}
+watchCurrentPage()
+
 figma.on('currentpagechange', () => {
   overlayOn = false
+  lastDrawn = ''
   removeOverlay()
   scopeIds = []
+  watchCurrentPage()
   enqueue({ type: 'selection' })
 })
 

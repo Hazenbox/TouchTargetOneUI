@@ -23,23 +23,36 @@ export interface TargetIn {
   group?: string
 }
 
-export interface GapHint {
+export interface Insets {
+  left: number
+  top: number
+  right: number
+  bottom: number
+}
+
+/** Set when a full target does not fit: how much room there is on the tight axis. */
+export interface RoomHint {
   axis: 'x' | 'y'
-  other: string
-  current: number
+  available: number
   needed: number
 }
 
 export interface TargetOut {
   id: string
-  /** The target the layer would get with nothing in its way. */
+  /** The target centred on the layer, with nothing in its way. */
   desired: Rect
   /** The target after neighbours and screen edges are taken into account. */
   effective: Rect
   status: Status
+  /** A screen edge is what keeps this target from full size. */
   clipped: boolean
-  /** Set when a neighbour cuts this target short. */
-  gap?: GapHint
+  /** The target was moved off-centre to make room. */
+  shifted: boolean
+  /** The target still overlaps another target (for example two containers placed on top of each other). */
+  overlaps: boolean
+  /** How far the target reaches past the visible layer on each side. */
+  insets: Insets
+  room?: RoomHint
 }
 
 const EPS = 0.01
@@ -113,113 +126,183 @@ export function expand(visual: Rect, min: number): Rect {
   return { x: visual.x - (w - visual.w) / 2, y: visual.y - (h - visual.h) / 2, w, h }
 }
 
+/** True when two rects touch or overlap. Unlike overlapArea, this also works for a layer with no width or height. */
+export function touches(a: Rect, b: Rect): boolean {
+  return a.x <= right(b) + EPS && right(a) >= b.x - EPS && a.y <= bottom(b) + EPS && bottom(a) >= b.y - EPS
+}
+
+/**
+ * Where to draw the line in the gap between two layers. Each side says how far its centred
+ * target would reach into the gap. A side that needs little keeps only what it needs and the
+ * other side gets the rest; when both need more than half, the gap is split down the middle.
+ */
+export function divide(firstEdge: number, secondEdge: number, firstNeed: number, secondNeed: number): number {
+  const gap = secondEdge - firstEdge
+  if (gap <= 0) return (firstEdge + secondEdge) / 2
+  const half = gap / 2
+  const a = Math.max(0, firstNeed)
+  const b = Math.max(0, secondNeed)
+  if (a <= half) return firstEdge + Math.min(gap, Math.max(a, gap - b))
+  if (b <= half) return secondEdge - b
+  return firstEdge + half
+}
+
 function union(a: Rect, b: Rect): Rect {
   const x = Math.min(a.x, b.x)
   const y = Math.min(a.y, b.y)
   return { x, y, w: Math.max(right(a), right(b)) - x, h: Math.max(bottom(a), bottom(b)) - y }
 }
 
-function intersect(a: Rect, b: Rect): Rect {
-  const x = Math.max(a.x, b.x)
-  const y = Math.max(a.y, b.y)
-  return { x, y, w: Math.max(0, Math.min(right(a), right(b)) - x), h: Math.max(0, Math.min(bottom(a), bottom(b)) - y) }
-}
-
 /**
- * Works out the hit area each tappable layer really gets.
+ * Works out the hit area each tappable layer gets, without moving any layer.
  *
- * Each layer starts with a target centred on it. Where two targets would
- * overlap, the shared space is split halfway between the two visible layers,
- * which is how Android resolves it (the nearer layer wins the tap).
- * A layer sitting inside another tappable layer is left alone.
+ * Each layer starts with a target centred on it. Where two targets would overlap, the
+ * line between them is drawn halfway between the two visible layers (the nearer layer
+ * wins the tap, as on Android) and each target slides away from that line, still
+ * containing its own layer. A target only ends up smaller than the minimum when it is
+ * boxed in on both sides. A layer sitting inside another tappable layer is left alone.
  */
 export function resolveTargets(items: TargetIn[], floor: number): TargetOut[] {
-  const out: TargetOut[] = items.map((it) => {
-    let desired = it.fixed ? union(it.fixed, it.visual) : expand(it.visual, it.min)
-    let clipped = false
-    // A layer that sits outside the screen altogether is not clipped by it.
-    if (it.clip && overlapArea(it.visual, it.clip) > 0) {
-      const c = union(intersect(desired, it.clip), intersect(it.visual, it.clip))
-      clipped = c.w < desired.w - EPS || c.h < desired.h - EPS
-      desired = c
+  interface Work {
+    base: Rect
+    w: number
+    h: number
+    loX: number
+    hiX: number
+    loY: number
+    hiY: number
+    rect: Rect
+  }
+  const work: Work[] = items.map((it) => {
+    // An applied container is treated as the layer itself: it already takes its space.
+    const base = it.fixed ? union(it.fixed, it.visual) : it.visual
+    const wk: Work = {
+      base,
+      w: Math.max(base.w, it.min),
+      h: Math.max(base.h, it.min),
+      loX: -Infinity,
+      hiX: Infinity,
+      loY: -Infinity,
+      hiY: Infinity,
+      rect: { ...base },
     }
-    return { id: it.id, desired, effective: { ...desired }, status: 'ok' as Status, clipped }
+    // A hit area cannot reach past the screen. A layer outside the screen altogether is not limited by it.
+    if (it.clip && touches(base, it.clip)) {
+      wk.loX = Math.min(it.clip.x, base.x)
+      wk.hiX = Math.max(right(it.clip), right(base))
+      wk.loY = Math.min(it.clip.y, base.y)
+      wk.hiY = Math.max(bottom(it.clip), bottom(base))
+    }
+    return wk
   })
 
-  interface Pair {
-    a: number
-    b: number
-    axis: 'x' | 'y'
-    gap: number
+  const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi)
+  const place = (wk: Work) => {
+    const w = Math.min(wk.w, wk.hiX - wk.loX)
+    const h = Math.min(wk.h, wk.hiY - wk.loY)
+    wk.rect = {
+      x: clamp(wk.base.x - (w - wk.base.w) / 2, wk.loX, wk.hiX - w),
+      y: clamp(wk.base.y - (h - wk.base.h) / 2, wk.loY, wk.hiY - h),
+      w,
+      h,
+    }
   }
-  const pairs: Pair[] = []
+
+  // Sliding a target can bring it up against a third layer, so repeat until nothing overlaps.
+  // Limits only ever tighten, so this settles; the cap is a safety net.
+  for (let round = 0; round < 12; round++) {
+    work.forEach(place)
+    const pairs: { a: number; b: number; axis: 'x' | 'y'; gap: number }[] = []
+    for (let a = 0; a < items.length; a++) {
+      for (let b = a + 1; b < items.length; b++) {
+        if ((items[a].group || '') !== (items[b].group || '')) continue // different screens or components
+        const va = work[a].base
+        const vb = work[b].base
+        if (contains(va, vb) || contains(vb, va)) continue // nested: the inner one sits on top
+        // Layers that overlap a little (segments sharing a border) may share that strip, nothing more.
+        if (overlapArea(work[a].rect, work[b].rect) <= overlapArea(items[a].visual, items[b].visual) + EPS) continue
+        const gx = Math.max(vb.x - right(va), va.x - right(vb))
+        const gy = Math.max(vb.y - bottom(va), va.y - bottom(vb))
+        pairs.push({ a, b, axis: gx >= gy ? 'x' : 'y', gap: Math.max(gx, gy) })
+      }
+    }
+    if (!pairs.length) break
+    pairs.sort((p, q) => p.gap - q.gap)
+    const before = work.map((w) => `${w.loX},${w.hiX},${w.loY},${w.hiY}`).join('|')
+    for (const p of pairs) {
+      const va = work[p.a].base
+      const vb = work[p.b].base
+      if (p.axis === 'x') {
+        const first = va.x <= vb.x ? work[p.a] : work[p.b]
+        const second = first === work[p.a] ? work[p.b] : work[p.a]
+        const line = divide(right(first.base), second.base.x, (first.w - first.base.w) / 2, (second.w - second.base.w) / 2)
+        first.hiX = Math.min(first.hiX, Math.max(line, right(first.base)))
+        second.loX = Math.max(second.loX, Math.min(line, second.base.x))
+      } else {
+        const first = va.y <= vb.y ? work[p.a] : work[p.b]
+        const second = first === work[p.a] ? work[p.b] : work[p.a]
+        const line = divide(bottom(first.base), second.base.y, (first.h - first.base.h) / 2, (second.h - second.base.h) / 2)
+        first.hiY = Math.min(first.hiY, Math.max(line, bottom(first.base)))
+        second.loY = Math.max(second.loY, Math.min(line, second.base.y))
+      }
+    }
+    // Nothing left to tighten (for example two containers on top of each other): stop.
+    if (work.map((w) => `${w.loX},${w.hiX},${w.loY},${w.hiY}`).join('|') === before) break
+  }
+  work.forEach(place)
+
+  // Safety net: a target that still overlaps another is never reported as full.
+  const overlapping = items.map(() => false)
   for (let a = 0; a < items.length; a++) {
     for (let b = a + 1; b < items.length; b++) {
-      if ((items[a].group || '') !== (items[b].group || '')) continue // different screens or components
-      const va = items[a].visual
-      const vb = items[b].visual
-      if (contains(va, vb) || contains(vb, va)) continue // nested: the inner one sits on top
-      if (overlapArea(va, vb) > 0) continue // overlapping layers: no clean split
-      const gx = Math.max(vb.x - right(va), va.x - right(vb))
-      const gy = Math.max(vb.y - bottom(va), va.y - bottom(vb))
-      const axis = gx >= gy ? 'x' : 'y'
-      pairs.push({ a, b, axis, gap: Math.max(gx, gy) })
-    }
-  }
-  pairs.sort((p, q) => p.gap - q.gap)
-
-  for (const p of pairs) {
-    const ea = out[p.a].effective
-    const eb = out[p.b].effective
-    if (overlapArea(ea, eb) === 0) continue
-    const va = items[p.a].visual
-    const vb = items[p.b].visual
-    if (p.axis === 'x') {
-      const aFirst = va.x <= vb.x
-      const first = aFirst ? p.a : p.b
-      const second = aFirst ? p.b : p.a
-      const mid = (right(items[first].visual) + items[second].visual.x) / 2
-      const f = out[first].effective
-      const s = out[second].effective
-      if (right(f) > mid) f.w = Math.max(0, mid - f.x)
-      if (s.x < mid) {
-        s.w = Math.max(0, right(s) - mid)
-        s.x = mid
-      }
-      const needed =
-        Math.max(0, (out[first].desired.w - items[first].visual.w) / 2) +
-        Math.max(0, (out[second].desired.w - items[second].visual.w) / 2)
-      noteGap(out[first], { axis: 'x', other: items[second].id, current: p.gap, needed })
-      noteGap(out[second], { axis: 'x', other: items[first].id, current: p.gap, needed })
-    } else {
-      const aFirst = va.y <= vb.y
-      const first = aFirst ? p.a : p.b
-      const second = aFirst ? p.b : p.a
-      const mid = (bottom(items[first].visual) + items[second].visual.y) / 2
-      const f = out[first].effective
-      const s = out[second].effective
-      if (bottom(f) > mid) f.h = Math.max(0, mid - f.y)
-      if (s.y < mid) {
-        s.h = Math.max(0, bottom(s) - mid)
-        s.y = mid
-      }
-      const needed =
-        Math.max(0, (out[first].desired.h - items[first].visual.h) / 2) +
-        Math.max(0, (out[second].desired.h - items[second].visual.h) / 2)
-      noteGap(out[first], { axis: 'y', other: items[second].id, current: p.gap, needed })
-      noteGap(out[second], { axis: 'y', other: items[first].id, current: p.gap, needed })
+      if ((items[a].group || '') !== (items[b].group || '')) continue
+      const va = work[a].base
+      const vb = work[b].base
+      if (contains(va, vb) || contains(vb, va)) continue
+      if (overlapArea(work[a].rect, work[b].rect) > overlapArea(items[a].visual, items[b].visual) + EPS) overlapping[a] = overlapping[b] = true
     }
   }
 
-  out.forEach((o, i) => {
-    o.status = statusOf(o.effective, items[i].min, floor)
+  return items.map((it, i) => {
+    const wk = work[i]
+    const r = wk.rect
+    let status = statusOf(r, it.min, floor)
+    if (overlapping[i] && status === 'ok') status = 'reduced'
+    const out: TargetOut = {
+      id: it.id,
+      desired: expand(it.visual, it.min),
+      effective: r,
+      status,
+      clipped: false,
+      overlaps: overlapping[i],
+      shifted:
+        Math.abs(r.x + r.w / 2 - (wk.base.x + wk.base.w / 2)) > EPS ||
+        Math.abs(r.y + r.h / 2 - (wk.base.y + wk.base.h / 2)) > EPS,
+      insets: {
+        left: Math.max(0, it.visual.x - r.x),
+        top: Math.max(0, it.visual.y - r.y),
+        right: Math.max(0, right(r) - right(it.visual)),
+        bottom: Math.max(0, bottom(r) - bottom(it.visual)),
+      },
+    }
+    if (status === 'reduced' || status === 'small') {
+      const tightX = r.w < wk.w - EPS
+      const tightY = r.h < wk.h - EPS
+      if (tightX || tightY) {
+        // Report the axis that is shortest of what it needs.
+        const useX = tightX && (!tightY || wk.w - r.w >= wk.h - r.h)
+        out.room = useX ? { axis: 'x', available: r.w, needed: wk.w } : { axis: 'y', available: r.h, needed: wk.h }
+      }
+      if (it.clip) {
+        const c = it.clip
+        const atEdge = (v: number, edge: number) => Math.abs(v - edge) < EPS
+        out.clipped =
+          (tightX && (atEdge(r.x, c.x) || atEdge(right(r), right(c)))) ||
+          (tightY && (atEdge(r.y, c.y) || atEdge(bottom(r), bottom(c))))
+      }
+    }
+    return out
   })
-  return out
-}
-
-function noteGap(o: TargetOut, hint: GapHint) {
-  // Keep the tightest neighbour: the one that needs the most extra room.
-  if (!o.gap || hint.needed - hint.current > o.gap.needed - o.gap.current) o.gap = hint
 }
 
 export function statusOf(effective: Rect, min: number, floor: number): Status {
