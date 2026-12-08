@@ -690,6 +690,12 @@ function setMode(modeId: string): string {
 
 const solid = (r: number, g: number, b: number): SolidPaint => ({ type: 'SOLID', color: { r, g, b } })
 
+/** Makes an auto-layout frame hug its content on both axes, whatever Figma's default is. */
+function hug(frame: FrameNode | ComponentNode): void {
+  frame.primaryAxisSizingMode = 'AUTO'
+  frame.counterAxisSizingMode = 'AUTO'
+}
+
 async function insertDemo(): Promise<string> {
   let font = true
   try {
@@ -718,6 +724,7 @@ async function insertDemo(): Promise<string> {
   const chip = figma.createComponent()
   chip.name = 'Chip'
   chip.layoutMode = 'HORIZONTAL'
+  hug(chip)
   chip.counterAxisAlignItems = 'CENTER'
   chip.itemSpacing = 6
   chip.paddingLeft = 12
@@ -742,6 +749,7 @@ async function insertDemo(): Promise<string> {
   const button = figma.createComponent()
   button.name = 'Button'
   button.layoutMode = 'HORIZONTAL'
+  hug(button)
   button.primaryAxisAlignItems = 'CENTER'
   button.counterAxisAlignItems = 'CENTER'
   button.paddingLeft = 16
@@ -764,6 +772,7 @@ async function insertDemo(): Promise<string> {
   const parts = figma.createFrame()
   parts.name = 'Demo · components'
   parts.layoutMode = 'HORIZONTAL'
+  hug(parts)
   parts.itemSpacing = 24
   parts.paddingLeft = parts.paddingRight = parts.paddingTop = parts.paddingBottom = 24
   parts.counterAxisAlignItems = 'CENTER'
@@ -806,6 +815,7 @@ async function insertDemo(): Promise<string> {
   const actions = figma.createFrame()
   actions.name = 'Actions'
   actions.layoutMode = 'HORIZONTAL'
+  hug(actions)
   actions.itemSpacing = 4
   actions.fills = []
   actions.clipsContent = false
@@ -824,6 +834,7 @@ async function insertDemo(): Promise<string> {
   const chips = figma.createFrame()
   chips.name = 'Chips'
   chips.layoutMode = 'HORIZONTAL'
+  hug(chips)
   chips.itemSpacing = 8
   chips.fills = []
   chips.clipsContent = false
