@@ -186,6 +186,7 @@
     const settings = {}
     FIELDS.forEach((f) => (settings[f] = $(f).type === 'number' ? Number($(f).value) : $(f).value))
     CHECKS.forEach((f) => (settings[f] = $(f).checked))
+    settingsLoaded = false // show what was actually saved (an empty number keeps its last value)
     send('settings', { settings })
   }
   document.querySelectorAll('[data-mark]').forEach((b) => (b.onclick = () => send('mark', { value: b.dataset.mark })))
