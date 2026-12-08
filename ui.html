@@ -1,0 +1,199 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 12px 12px 16px;
+    font: 12px/1.4 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    color: var(--figma-color-text, #1e1e1e);
+    background: var(--figma-color-bg, #fff);
+  }
+  h2 { font-size: 11px; font-weight: 600; margin: 16px 0 6px; color: var(--figma-color-text-secondary, #666); }
+  h2:first-child { margin-top: 0; }
+  .row { display: flex; gap: 6px; align-items: center; }
+  .row + .row { margin-top: 6px; }
+  .grow { flex: 1; min-width: 0; }
+  button {
+    font: inherit; font-weight: 500; height: 30px; padding: 0 10px; border-radius: 6px; cursor: pointer;
+    border: 1px solid var(--figma-color-border, #ddd);
+    background: var(--figma-color-bg, #fff); color: var(--figma-color-text, #1e1e1e);
+  }
+  button:hover { background: var(--figma-color-bg-hover, #f3f3f3); }
+  button.primary {
+    background: var(--figma-color-bg-brand, #0d99ff); color: var(--figma-color-text-onbrand, #fff); border-color: transparent;
+  }
+  button.primary.on { background: var(--figma-color-bg, #fff); color: var(--figma-color-text-brand, #0d99ff); border-color: var(--figma-color-border-brand, #0d99ff); }
+  button.small { height: 24px; padding: 0 8px; font-weight: 400; }
+  input[type=text], input[type=number], select, textarea {
+    font: inherit; width: 100%; height: 28px; padding: 0 8px; border-radius: 6px;
+    border: 1px solid var(--figma-color-border, #ddd);
+    background: var(--figma-color-bg, #fff); color: var(--figma-color-text, #1e1e1e);
+  }
+  textarea { height: 48px; padding: 6px 8px; resize: vertical; }
+  label { display: block; margin: 8px 0 3px; color: var(--figma-color-text-secondary, #666); }
+  label.check { display: flex; gap: 6px; align-items: center; color: inherit; margin: 8px 0 0; }
+  .muted { color: var(--figma-color-text-secondary, #666); }
+  .box { border: 1px solid var(--figma-color-border, #ddd); border-radius: 8px; padding: 8px 10px; }
+  #message { margin-top: 10px; padding: 8px 10px; border-radius: 8px; background: var(--figma-color-bg-secondary, #f5f5f5); display: none; }
+  #message.error { background: var(--figma-color-bg-danger-tertiary, #ffe9e7); }
+  .counts { display: flex; gap: 6px; margin-top: 10px; }
+  .count { flex: 1; border-radius: 8px; padding: 6px 8px; background: var(--figma-color-bg-secondary, #f5f5f5); }
+  .count b { display: block; font-size: 15px; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; flex: none; }
+  .ok { background: #1a9e5c; } .reduced { background: #e69410; } .small-t { background: #db3333; } .off { background: #888; }
+  #rows { margin-top: 8px; }
+  .item { padding: 7px 4px; border-top: 1px solid var(--figma-color-border, #eee); cursor: pointer; }
+  .item:hover { background: var(--figma-color-bg-hover, #f6f6f6); }
+  .item .top { display: flex; align-items: center; }
+  .item .name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+  .item .size { font-variant-numeric: tabular-nums; margin-left: 8px; white-space: nowrap; }
+  .item .note { margin: 2px 0 0 14px; color: var(--figma-color-text-secondary, #666); }
+  .tag { font-size: 10px; padding: 1px 5px; border-radius: 4px; margin-left: 6px; background: var(--figma-color-bg-secondary, #eee); color: var(--figma-color-text-secondary, #666); }
+  details { margin-top: 14px; }
+  summary { cursor: pointer; font-weight: 600; font-size: 11px; color: var(--figma-color-text-secondary, #666); }
+</style>
+</head>
+<body>
+  <h2>Size token</h2>
+  <div class="box">
+    <div id="tokenLine">Looking for the token…</div>
+    <div class="row" id="modeRow" style="display:none; margin-top:8px">
+      <select id="mode" class="grow"></select>
+      <button class="small" id="setMode">Set mode</button>
+    </div>
+    <div class="row" id="createRow" style="display:none; margin-top:8px">
+      <button class="small" id="create">Create the token</button>
+    </div>
+  </div>
+
+  <h2>Targets <span class="muted" id="scope"></span></h2>
+  <div class="row">
+    <button class="primary grow" id="overlay">Show targets</button>
+    <button id="scan" title="Scan again">Refresh</button>
+  </div>
+  <div class="row">
+    <button class="grow" id="apply">Add containers</button>
+    <button class="grow" id="remove">Remove containers</button>
+  </div>
+  <div id="message"></div>
+
+  <div class="counts">
+    <div class="count"><b id="cOk">0</b><span class="dot ok"></span>Full</div>
+    <div class="count"><b id="cReduced">0</b><span class="dot reduced"></span>Reduced</div>
+    <div class="count"><b id="cSmall">0</b><span class="dot small-t"></span>Too small</div>
+  </div>
+  <div id="rows"></div>
+
+  <details>
+    <summary>Settings</summary>
+    <label>Variable name for the minimum size</label>
+    <input type="text" id="variableName" />
+    <div class="row">
+      <div class="grow"><label>Size when no token</label><input type="number" id="manualSize" min="0" /></div>
+      <div class="grow"><label>Lowest acceptable</label><input type="number" id="floor" min="0" /></div>
+    </div>
+    <label>Component names that are tappable</label>
+    <textarea id="include"></textarea>
+    <label>Names to leave out</label>
+    <textarea id="exclude"></textarea>
+    <label class="check"><input type="checkbox" id="matchLayerNames" /> Also match plain frame names</label>
+    <label class="check"><input type="checkbox" id="clipToScreen" /> Cut targets at the screen edge</label>
+    <div class="row" style="margin-top:10px"><button class="grow" id="save">Save settings</button></div>
+
+    <label>Selected layers</label>
+    <div class="row">
+      <button class="small grow" data-mark="yes">Tappable</button>
+      <button class="small grow" data-mark="no">Not tappable</button>
+      <button class="small grow" data-mark="">Automatic</button>
+    </div>
+    <div class="row" style="margin-top:10px"><button class="grow" id="demo">Insert a demo screen</button></div>
+  </details>
+
+<script>
+  const $ = (id) => document.getElementById(id)
+  const send = (type, extra) => parent.postMessage({ pluginMessage: Object.assign({ type }, extra || {}) }, '*')
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
+  const FIELDS = ['variableName', 'manualSize', 'floor', 'include', 'exclude']
+  const CHECKS = ['matchLayerNames', 'clipToScreen']
+  let settingsLoaded = false
+
+  function showMessage(text, isError) {
+    const m = $('message')
+    m.textContent = text || ''
+    m.className = isError ? 'error' : ''
+    m.style.display = text ? 'block' : 'none'
+  }
+
+  function render(s) {
+    if (!settingsLoaded) {
+      FIELDS.forEach((f) => ($(f).value = s.settings[f]))
+      CHECKS.forEach((f) => ($(f).checked = !!s.settings[f]))
+      settingsLoaded = true
+    }
+    const t = s.token
+    if (t.source === 'none') {
+      $('tokenLine').innerHTML = 'No variable named <b>' + esc(s.settings.variableName) + '</b>. Using ' + esc(s.settings.manualSize) + '.'
+      $('createRow').style.display = 'flex'
+      $('modeRow').style.display = 'none'
+    } else {
+      $('tokenLine').innerHTML = '<b>' + esc(t.name) + '</b> <span class="muted">· ' + esc(t.collection) + ' · ' + (t.source === 'library' ? 'library' : 'this file') + '</span>'
+      $('createRow').style.display = 'none'
+      $('modeRow').style.display = t.modes.length > 1 ? 'flex' : 'none'
+      const current = $('mode').value
+      $('mode').innerHTML = '<option value="auto">Auto (inherit)</option>' + t.modes.map((m) => '<option value="' + esc(m.id) + '">' + esc(m.name) + '</option>').join('')
+      if (current) $('mode').value = current
+    }
+    $('scope').textContent = s.scope ? '· ' + s.scope : ''
+    $('overlay').textContent = s.overlayOn ? 'Hide targets' : 'Show targets'
+    $('overlay').className = 'primary grow' + (s.overlayOn ? ' on' : '')
+    $('cOk').textContent = s.summary.ok
+    $('cReduced').textContent = s.summary.reduced
+    $('cSmall').textContent = s.summary.small
+    showMessage(s.message)
+
+    const order = { small: 0, reduced: 1, ok: 2, off: 3 }
+    const rows = s.rows.slice().sort((a, b) => order[a.status] - order[b.status])
+    $('rows').innerHTML = rows.length
+      ? rows.map((r) =>
+          '<div class="item" data-id="' + esc(r.id) + '">' +
+            '<div class="top"><span class="dot ' + (r.status === 'small' ? 'small-t' : r.status) + '"></span>' +
+            '<span class="name">' + esc(r.name) + '</span>' +
+            (r.wrapped ? '<span class="tag">container</span>' : '') +
+            (r.reason !== 'name' ? '<span class="tag">' + esc(r.reason) + '</span>' : '') +
+            '<span class="size">' + esc(r.visual) + ' → ' + esc(r.target) + '</span></div>' +
+            (r.note ? '<div class="note">' + esc(r.note) + '</div>' : '') +
+          '</div>').join('')
+      : '<div class="muted" style="padding:8px 4px">' + (s.scope ? 'No tappable layers found in the selection. You can mark layers as tappable under Settings.' : 'Select a screen or frame to check it.') + '</div>'
+  }
+
+  onmessage = (e) => {
+    const m = e.data.pluginMessage
+    if (!m) return
+    if (m.type === 'state') render(m)
+    if (m.type === 'error') showMessage(m.message, true)
+  }
+
+  $('overlay').onclick = () => send('overlay')
+  $('scan').onclick = () => send('scan')
+  $('apply').onclick = () => send('apply')
+  $('remove').onclick = () => send('remove')
+  $('create').onclick = () => send('create-tokens')
+  $('demo').onclick = () => send('demo')
+  $('setMode').onclick = () => send('mode', { modeId: $('mode').value })
+  $('save').onclick = () => {
+    const settings = {}
+    FIELDS.forEach((f) => (settings[f] = $(f).type === 'number' ? Number($(f).value) : $(f).value))
+    CHECKS.forEach((f) => (settings[f] = $(f).checked))
+    send('settings', { settings })
+  }
+  document.querySelectorAll('[data-mark]').forEach((b) => (b.onclick = () => send('mark', { value: b.dataset.mark })))
+  $('rows').onclick = (e) => {
+    const item = e.target.closest('.item')
+    if (item) send('select', { id: item.dataset.id })
+  }
+  send('init')
+</script>
+</body>
+</html>
