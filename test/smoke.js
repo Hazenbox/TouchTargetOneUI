@@ -67,16 +67,16 @@ function scene(W) {
   // 4. Size: Android on the screen, nested layers follow, a nested frame picks its own
   await W.select([S.screen])
   await W.send('size', { value: 'android' })
-  check('Android picked on the screen resizes every target', JSON.stringify(sizeOf(W, 'Edit')) === '[40,40]' && JSON.stringify(sizeOf(W, 'Nav item')) === '[40,40]', [sizeOf(W, 'Edit'), sizeOf(W, 'Nav item')])
+  check('Android picked on the screen resizes every target', JSON.stringify(sizeOf(W, 'Edit')) === '[48,48]' && JSON.stringify(sizeOf(W, 'Nav item')) === '[48,48]', [sizeOf(W, 'Edit'), sizeOf(W, 'Nav item')])
   check('picker shows the pick on the screen', W.lastState().selected.platform === 'android', W.lastState().selected)
   await W.select([S.nav])
   const nested = W.posted.filter((m) => m.type === 'tt:selected').slice(-1)[0].selected
   check('nested layer shows auto (Android)', nested.platform === '' && nested.platformAuto === 'android', nested)
   await W.select([S.toolbar])
   await W.send('size', { value: 'ios' })
-  check('a nested frame can pick its own', JSON.stringify(sizeOf(W, 'Edit')) === '[44,44]' && JSON.stringify(sizeOf(W, 'Nav item')) === '[40,40]', [sizeOf(W, 'Edit'), sizeOf(W, 'Nav item')])
+  check('a nested frame can pick its own', JSON.stringify(sizeOf(W, 'Edit')) === '[44,44]' && JSON.stringify(sizeOf(W, 'Nav item')) === '[48,48]', [sizeOf(W, 'Edit'), sizeOf(W, 'Nav item')])
   await W.send('size', { value: '' })
-  check('back to auto follows the screen again', JSON.stringify(sizeOf(W, 'Edit')) === '[40,40]', sizeOf(W, 'Edit'))
+  check('back to auto follows the screen again', JSON.stringify(sizeOf(W, 'Edit')) === '[48,48]', sizeOf(W, 'Edit'))
 
   // 5. This layer / This component
   await W.select([S.send])
@@ -96,7 +96,7 @@ function scene(W) {
   check('no redraw when nothing changed', W.overlays()[0].id === idBefore && W.overlays().length === 1)
   S.send.width = 20
   await W.nodechange()
-  check('redraws after a layer changes size', JSON.stringify(sizeOf(W, 'Send')) === '[40,40]' && W.overlays().length === 1, sizeOf(W, 'Send'))
+  check('redraws after a layer changes size', JSON.stringify(sizeOf(W, 'Send')) === '[48,48]' && W.overlays().length === 1, sizeOf(W, 'Send'))
 
   // 7. Hide, undo leftovers, close
   await W.send('overlay')
@@ -120,7 +120,7 @@ function scene(W) {
   const added = W.lastState().message
   const wrapped = S.toolbar.children.filter((c) => c.getPluginData('tt-wrapper')).length
   check('Add wraps the small tappable layers only', wrapped === 3 && /^3 containers added in "Toolbar"/.test(added), [wrapped, added])
-  check('container size follows the platform', S.toolbar.children.find((c) => c.getPluginData('tt-wrapper')).minWidth === 40, S.toolbar.children.map((c) => c.minWidth))
+  check('container size follows the platform', S.toolbar.children.find((c) => c.getPluginData('tt-wrapper')).minWidth === 48, S.toolbar.children.map((c) => c.minWidth))
   await W.send('apply')
   check('Add twice does not double wrap', S.toolbar.children.filter((c) => c.getPluginData('tt-wrapper')).length === 3 && /^0 containers added/.test(W.lastState().message), W.lastState().message)
   await W.send('size', { value: 'ios' })

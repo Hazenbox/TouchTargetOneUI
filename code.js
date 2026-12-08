@@ -204,7 +204,7 @@
   var KEY_MARK = "tt-mark";
   var KEY_COMPONENTS = "tt-components";
   var KEY_PLATFORM = "tt-platform";
-  var SIZES = { ios: 44, android: 40 };
+  var SIZES = { ios: 44, android: 48 };
   var DEFAULT_PLATFORM = "ios";
   var FLOOR = 24;
   var SESSION = `s${Date.now().toString(36)}${Math.floor(Math.random() * 1e9).toString(36)}`;

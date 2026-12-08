@@ -10,8 +10,12 @@ const KEY_MARK = 'tt-mark' // 'yes' | 'no' on a layer the designer marked by han
 const KEY_COMPONENTS = 'tt-components' // on the document: component key -> 'yes' | 'no'
 const KEY_PLATFORM = 'tt-platform' // 'ios' | 'android' on a layer; layers inside it follow
 
-/** The two target sizes. There is no other source: a layer is either iOS or Android. */
-const SIZES: { [k in Platform]: number } = { ios: 44, android: 40 }
+/**
+ * The two target sizes, as each platform documents them:
+ * iOS: 44 x 44 pt hit region (Apple Human Interface Guidelines).
+ * Android: 48 x 48 dp (Material Design and Google's Android accessibility guidance).
+ */
+const SIZES: { [k in Platform]: number } = { ios: 44, android: 48 }
 /** What a layer gets when neither it nor anything around it has a platform picked. */
 const DEFAULT_PLATFORM: Platform = 'ios'
 /** Below this a target counts as too small (the 24px minimum in the touch target guideline). */
