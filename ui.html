@@ -13,29 +13,33 @@
     --tt-line: var(--figma-color-border, #444);
     --tt-hover: var(--figma-color-bg-hover, #383838);
     --tt-accent: var(--figma-color-text-brand, #7cc4f8);
+    position: relative;
     font: 12px/1.35 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     color: var(--tt-text);
     border-top: 1px solid var(--tt-line);
   }
   .tt .row { display: flex; align-items: center; gap: 6px; min-height: 40px; padding: 0 8px 0 16px; }
-  .tt .label { flex: 1; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tt .label { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; font-weight: 400; white-space: nowrap; overflow: hidden; }
+  .tt .label.title { font-weight: 500; }
+  .tt .hint { color: var(--tt-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
   .tt .caption { margin: -6px 0 6px; padding: 0 12px 0 16px; color: var(--tt-muted); font-size: 11px; }
   .tt button, .tt select {
-    font: inherit; font-size: 11px; font-weight: 500; height: 24px; border-radius: 6px;
+    font: inherit; font-size: 11px; font-weight: 400; height: 24px; border-radius: 6px;
     border: 1px solid var(--tt-line); background: transparent; color: var(--tt-text);
   }
   .tt button { cursor: pointer; padding: 0 10px; }
   .tt button:hover { background: var(--tt-hover); }
   .tt button:disabled, .tt select:disabled { opacity: 0.45; cursor: default; }
-  .tt .control { width: 108px; flex: none; }
-  .tt .narrow { width: 44px; flex: none; padding: 0; }
-  .tt .wide { width: 58px; flex: none; padding: 0; }
+  /* Controls grow a little when the window is dragged wider. */
+  .tt .control, .tt .pick { width: clamp(108px, 42%, 220px); flex: none; }
+  .tt .pair { width: clamp(108px, 42%, 220px); flex: none; display: flex; gap: 6px; }
+  .tt .pair button { flex: 1; padding: 0; }
   .tt .on { border-color: var(--tt-accent); color: var(--tt-accent); }
   .tt .icon { width: 24px; height: 24px; padding: 0; flex: none; display: flex; align-items: center; justify-content: center; }
   .tt .icon.open { background: var(--tt-hover); border-color: transparent; }
   .tt .icon svg { width: 10px; height: 10px; transition: transform 0.12s; }
   .tt .icon.open svg { transform: rotate(180deg); }
-  .tt .pick { position: relative; width: 108px; flex: none; }
+  .tt .pick { position: relative; }
   .tt .pick select { width: 100%; padding: 0 22px 0 8px; appearance: none; -webkit-appearance: none; cursor: pointer; text-overflow: ellipsis; }
   .tt .pick::after {
     content: ""; position: absolute; right: 9px; top: 9px; width: 5px; height: 5px; pointer-events: none;
@@ -43,13 +47,19 @@
   }
   .tt .message { margin: 0 8px 8px 16px; padding: 7px 9px; border-radius: 6px; background: var(--tt-hover); font-size: 11px; }
   .tt .message.error { color: var(--figma-color-text-danger, #ff8a80); }
+  .tt .grip {
+    position: fixed; right: 0; bottom: 0; width: 16px; height: 16px; cursor: nwse-resize; touch-action: none;
+    background: linear-gradient(135deg, transparent 0 52%, var(--tt-muted) 52% 58%, transparent 58% 70%, var(--tt-muted) 70% 76%, transparent 76%);
+    opacity: 0.6;
+  }
+  .tt .grip:hover { opacity: 1; }
   .tt [hidden] { display: none !important; }
 </style>
 </head>
 <body>
 <section class="tt" id="tt">
   <div class="row">
-    <span class="label">Touch targets</span>
+    <span class="label title">Touch targets</span>
     <button class="icon open" data-toggle="ttBody" title="Collapse"><svg viewBox="0 0 10 10"><path d="M1.5 3.5 5 7l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
   </div>
 
@@ -59,7 +69,7 @@
       <button class="control" id="ttOverlay">Show</button>
     </div>
     <div class="row">
-      <span class="label">Size</span>
+      <span class="label">Size<span class="hint" id="ttSizeHint"></span></span>
       <span class="pick"><select id="ttSize" title="Pick iOS or Android on a frame. Layers inside it follow."></select></span>
     </div>
     <div class="row">
@@ -73,13 +83,15 @@
 
     <div class="row">
       <span class="label">Containers</span>
-      <button class="narrow" id="ttApply">Add</button>
-      <button class="wide" id="ttRemove">Remove</button>
+      <span class="pair">
+        <button id="ttApply">Add</button>
+        <button id="ttRemove">Remove</button>
+      </span>
     </div>
     <div class="caption">Add wraps small tappable layers in a frame. The layout shifts. Remove undoes it.</div>
     <div class="message" id="ttMessage" hidden></div>
-
   </div>
+  <div class="grip" id="ttGrip" title="Drag to resize"></div>
 </section>
 
 <script>
@@ -91,6 +103,7 @@
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
   // In the two pickers a touch target is simply on or off for a layer.
   const word = (verdict) => (verdict === 'tappable' ? 'on' : 'off')
+  const platformName = (p) => (p === 'android' ? 'Android' : 'iOS')
 
   function showMessage(text, isError) {
     const m = $('ttMessage')
@@ -109,18 +122,18 @@
     select.disabled = !!disabled
   }
 
-  const platformName = (p) => (p === 'android' ? 'Android' : 'iOS')
-
   function renderSelected(sel) {
     // Size: the platform picked on the selected frame. Layers inside follow it, shown as auto.
     if (!sel.sizeCount) {
       setOptions($('ttSize'), [['', 'select a frame']], '', true)
+      $('ttSizeHint').textContent = ''
     } else {
       setOptions($('ttSize'), [
         ['', 'auto (' + platformName(sel.platformAuto) + ')'],
         ['ios', 'iOS – ' + sel.sizes.ios],
         ['android', 'Android – ' + sel.sizes.android],
       ], sel.platform, false)
+      $('ttSizeHint').textContent = sel.sizeNow + ' × ' + sel.sizeNow
     }
     if (!sel.count) {
       setOptions($('ttLayer'), [['', 'select a layer']], '', true)
@@ -164,6 +177,27 @@
   $('ttComponent').onchange = () => act('mark', { value: $('ttComponent').value, component: true })
   $('ttApply').onclick = () => act('apply')
   $('ttRemove').onclick = () => act('remove')
+
+  // Resizing: drag the corner. The plugin keeps the window at least as tall as the panel.
+  const grip = $('ttGrip')
+  let drag = null
+  grip.addEventListener('pointerdown', (e) => {
+    drag = { x: e.clientX, y: e.clientY, w: window.innerWidth, h: window.innerHeight }
+    grip.setPointerCapture(e.pointerId)
+    e.preventDefault()
+  })
+  grip.addEventListener('pointermove', (e) => {
+    if (!drag) return
+    post('drag', { width: drag.w + (e.clientX - drag.x), height: drag.h + (e.clientY - drag.y) })
+  })
+  const endDrag = (e) => {
+    if (!drag) return
+    post('drag', { width: drag.w + (e.clientX - drag.x), height: drag.h + (e.clientY - drag.y), done: true })
+    drag = null
+  }
+  grip.addEventListener('pointerup', endDrag)
+  grip.addEventListener('pointercancel', endDrag)
+
   // Tell the plugin how tall the section is, so the window fits it and a message is never cut off.
   if (window.ResizeObserver) {
     new ResizeObserver(() => post('resize', { height: $('tt').getBoundingClientRect().height })).observe($('tt'))

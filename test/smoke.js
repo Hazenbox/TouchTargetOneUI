@@ -53,7 +53,7 @@ function scene(W) {
   check('finds exactly the tappable layers', JSON.stringify(names) === JSON.stringify(['Avatar', 'Delete', 'Detached button', 'Edit', 'Nav item', 'Send']), names)
   check('default size is iOS 44', JSON.stringify(sizeOf(W, 'Edit')) === '[44,44]', sizeOf(W, 'Edit'))
   const e = rects(W).find((r) => r.name.indexOf('Edit ·') === 0), d = rects(W).find((r) => r.name.indexOf('Delete ·') === 0)
-  check('close icons both full and not overlapping', e.x + e.width <= d.x + 0.01 && /ok$/.test(e.name) && /ok$/.test(d.name), [e.name, d.name, e.x, e.width, d.x])
+  check('close icons both full and not overlapping', e.x + e.width <= d.x + 0.01 && /full$/.test(e.name) && /full$/.test(d.name), [e.name, d.name, e.x, e.width, d.x])
   check('wide button only grows in height', JSON.stringify(sizeOf(W, 'Send')) === '[80,44]', sizeOf(W, 'Send'))
 
   // 3. Pinned: clicking an inner layer keeps every target
@@ -92,11 +92,13 @@ function scene(W) {
 
   // 6. Live redraw settles, and follows a real change
   const idBefore = W.overlays()[0].id
+  const rectIds = () => rects(W).map((r) => r.id).join(',')
+  const idsBefore = rectIds()
   await W.nodechange(); await W.nodechange()
-  check('no redraw when nothing changed', W.overlays()[0].id === idBefore && W.overlays().length === 1)
+  check('nothing is redrawn when nothing changed', W.overlays()[0].id === idBefore && W.overlays().length === 1 && rectIds() === idsBefore)
   S.send.width = 20
-  await W.nodechange()
-  check('redraws after a layer changes size', JSON.stringify(sizeOf(W, 'Send')) === '[48,48]' && W.overlays().length === 1, sizeOf(W, 'Send'))
+  await W.nodechange([W.changed(S.send, ['width'])])
+  check('a resized layer updates its target in place', JSON.stringify(sizeOf(W, 'Send')) === '[48,48]' && W.overlays()[0].id === idBefore && rectIds() === idsBefore, sizeOf(W, 'Send'))
 
   // 7. Hide, undo leftovers, close
   await W.send('overlay')
@@ -134,10 +136,127 @@ function scene(W) {
 
   // 9. The pinned frame disappears
   await W.select([S.screen]); await W.send('overlay')
+  const goneId = S.screen.id
   S.screen.remove()
-  await W.nodechange()
+  await W.nodechange([W.deleted({ id: goneId })])
   check('a deleted frame hides its targets and says so', W.overlays().length === 0 && W.lastState().overlayOn === false && /gone/.test(W.lastState().message || ''), W.lastState())
   check('whole run without errors', errors(W).length === 0, errors(W))
+
+  // 9a. Live updates: a move is light, structural changes are noticed, undo is repaired
+  W = makeWorld()
+  await W.send('init')
+  let L = scene(W)
+  await W.select([L.screen]); await W.send('overlay')
+  const calls = { boxes: 0, created: 0, data: 0 }
+  const proto = W.N.prototype
+  const boxGet = Object.getOwnPropertyDescriptor(proto, 'absoluteBoundingBox').get
+  Object.defineProperty(proto, 'absoluteBoundingBox', { get() { calls.boxes++; return boxGet.call(this) } })
+  const gpd = proto.getPluginData; proto.getPluginData = function (k) { calls.data++; return gpd.call(this, k) }
+  const mk = W.figma.createRectangle; W.figma.createRectangle = () => { calls.created++; return mk() }
+  const reset = () => Object.keys(calls).forEach((k) => (calls[k] = 0))
+  const frameId = W.overlays()[0].id
+  const tapCount = rects(W).length
+  const editRect = rects(W).find((r) => r.name.indexOf('Edit ·') === 0)
+  const start = { x: editRect.x, id: editRect.id }
+
+  reset()
+  L.edit.x -= 30
+  await W.nodechange([W.moved(L.edit)])
+  // Edit moved away from Delete, so its target is centred on it again: 12 either side of the 20px icon.
+  const editBox = boxGet.call(L.edit), frameBox = boxGet.call(W.overlays()[0])
+  check('a move shifts the same target, nothing is recreated', editRect.id === start.id && editRect.x !== start.x && frameBox.x + editRect.x === editBox.x - 12 && calls.created === 0 && W.overlays()[0].id === frameId, [editRect.x, start.x, frameBox.x, editBox.x, calls])
+  check('a move reads positions only, not the whole frame', calls.boxes <= tapCount + 2 && calls.data <= tapCount * 4, [calls, tapCount])
+
+  // The plugin's own drawing is reported back by Figma: that must not start more work.
+  reset()
+  await W.nodechange([W.changed(editRect, ['x', 'y'])])
+  check("reports about the plugin's own drawing are ignored", calls.boxes === 0 && calls.data === 0, calls)
+
+  // Reordering inside the frame keeps the same layers.
+  reset()
+  L.toolbar.insertChild(0, L.send)
+  await W.nodechange([W.changed(L.send, ['parent'])])
+  check('reordering does not recreate targets', calls.created === 0 && rects(W).length === tapCount, [calls, rects(W).length])
+
+  // A layer renamed to "State layer" turns its component tappable: needs a full look.
+  const vec = L.icon.children[0]; vec.name = 'State layer'
+  await W.nodechange([W.changed(vec, ['name'])])
+  check('a structural change is picked up', !!sizeOf(W, 'Icon') && rects(W).length === tapCount + 1, rects(W).map((r) => r.name))
+  vec.name = 'Vector'
+  await W.nodechange([W.changed(vec, ['name'])])
+  check('and undone again', !sizeOf(W, 'Icon') && rects(W).length === tapCount)
+
+  // Undo long after drawing: a target is deleted, another is put back to an old place.
+  await W.wait(900)
+  const victim = rects(W).find((r) => r.name.indexOf('Send ·') === 0)
+  const victimId = victim.id
+  victim.remove()
+  const moved = rects(W).find((r) => r.name.indexOf('Edit ·') === 0); const rightX = moved.x; moved.x = rightX + 99
+  await W.nodechange([W.deleted({ id: victimId }), W.changed(moved, ['x'])])
+  check('undo damage to the targets is repaired', !!sizeOf(W, 'Send') && moved.x === rightX && rects(W).length === tapCount, [rects(W).length, moved.x, rightX])
+
+  // The settle scan after a pause finds anything a light pass missed.
+  const sneaky = button(W, 'Sneaky', { w: 24, h: 24, x: 300, y: 700 }); L.screen.appendChild(sneaky)
+  await W.nodechange([W.moved(L.edit)])
+  check('a light pass alone does not see a new layer', !sizeOf(W, 'Sneaky'))
+  await W.wait(1700)
+  check('the look after a pause does', !!sizeOf(W, 'Sneaky'), rects(W).map((r) => r.name))
+  check('live run without errors', errors(W).length === 0, errors(W))
+  proto.getPluginData = gpd; Object.defineProperty(proto, 'absoluteBoundingBox', { get: boxGet })
+
+  // 9a2. A long drag, bursts of reports, and what undo can do to the overlay
+  W = makeWorld()
+  await W.send('init')
+  L = scene(W)
+  await W.select([L.screen]); await W.send('overlay')
+  const dragRect = rects(W).find((r) => r.name.indexOf('Send ·') === 0)
+  // Reports keep arriving every 30 ms for a second: the target must follow along, not wait for the end.
+  let followed = 0, lastX = dragRect.x
+  for (let i = 0; i < 30; i++) {
+    L.send.x -= 2
+    W.page.fire([W.moved(L.send)])
+    await W.wait(30)
+    if (dragRect.x !== lastX) { followed++; lastX = dragRect.x }
+  }
+  check('targets follow during a long drag', followed >= 5, followed)
+  await W.wait(200)
+
+  // A burst of structural reports must not queue one full scan each.
+  let scans = 0
+  const realGet = W.figma.getNodeByIdAsync; W.figma.getNodeByIdAsync = async (id) => { scans++; return realGet(id) }
+  for (let i = 0; i < 20; i++) { W.page.fire([W.changed(L.icon, ['name'])]); await W.wait(8) }
+  await W.wait(300)
+  check('a burst of reports is merged into a few passes', scans > 0 && scans <= 5, scans)
+  W.figma.getNodeByIdAsync = realGet
+
+  // Undo moves the whole overlay, and brings back a target we had removed.
+  await W.wait(900)
+  const ov = W.overlays()[0]; const ox = ov.x
+  const before2 = rects(W).length
+  ov.x = ox - 100
+  const ghost = W.figma.createRectangle(); ghost.name = 'ghost'; ov.appendChild(ghost)
+  await W.nodechange([W.changed(ov, ['x']), { id: ghost.id, type: 'CREATE', origin: 'LOCAL', node: ghost }])
+  check('a moved overlay is put back and a ghost target removed', ov.x === ox && rects(W).length === before2 && !rects(W).some((r) => r.name === 'ghost'), [ov.x, ox, rects(W).map((r) => r.name)])
+
+  // A wrapped layer dragged out of its container must not keep the container as its target.
+  await W.select([L.toolbar]); await W.send('apply')
+  const wrap = L.edit.parent
+  check('edit is wrapped', !!wrap.getPluginData('tt-wrapper'))
+  L.toolbar.appendChild(L.edit); L.edit.x = 200
+  await W.nodechange([W.changed(L.edit, ['parent']), W.moved(L.edit)])
+  const et = rects(W).find((r) => r.name.indexOf('Edit ·') === 0)
+  check('a layer dragged out of its container gets its own target again', et && et.width === 44 && et.height === 44, et && [et.width, et.height])
+
+  // A frame growing to screen size stops being a control (looked at in full, not on the light path).
+  const tap = new W.N('FRAME', 'Tap area', { w: 300, h: 500, x: 20, y: 250, reactions: [{ trigger: { type: 'ON_CLICK' } }] })
+  L.screen.appendChild(tap)
+  await W.nodechange()
+  check('a small tap frame is a target', !!sizeOf(W, 'Tap area'))
+  tap.width = 330
+  await W.nodechange([W.changed(tap, ['width'])])
+  check('grown to screen size, it no longer is', !sizeOf(W, 'Tap area'), rects(W).map((r) => r.name))
+  check('drag and undo run without errors', errors(W).length === 0, errors(W))
+  await W.send('overlay')
 
   // 9b. Two people showing targets on one page must not chase each other
   W = makeWorld()
@@ -186,6 +305,21 @@ function scene(W) {
   check('this run is remembered for next time', (W.figma.clientStorage._s['touch-target-sessions-v1'] || []).length === 2)
   await W.send('resize', { height: 331.4 })
   check('the window fits the panel', JSON.stringify(W.figma.ui.size) === '[280,332]' && errors(W).length === 0, W.figma.ui.size)
+  // Dragging the corner: wider and taller is kept; never shorter than the panel; remembered for next time.
+  await W.send('drag', { width: 420, height: 500 })
+  check('dragging the corner resizes the window', JSON.stringify(W.figma.ui.size) === '[420,500]', W.figma.ui.size)
+  await W.send('drag', { width: 100, height: 50, done: true })
+  check('the window never gets smaller than the panel', JSON.stringify(W.figma.ui.size) === '[240,332]', W.figma.ui.size)
+  await W.wait(20)
+  check('the size is remembered', JSON.stringify(W.figma.clientStorage._s['touch-target-window-v1']) === '{"w":240,"extra":0}', W.figma.clientStorage._s['touch-target-window-v1'])
+  const scr2 = new W.N('FRAME', 'Screen', { w: 390, h: 844 }); W.page.appendChild(scr2)
+  const one = button(W, 'One', { w: 24, h: 24, x: 100, y: 100 }); scr2.appendChild(one)
+  await W.select([scr2]); await W.send('overlay')
+  const postedBefore = W.posted.length
+  one.x = 300
+  await W.nodechange([W.moved(one)])
+  check('a plain move sends nothing to the panel', W.posted.length === postedBefore, W.posted.slice(postedBefore))
+  await W.send('overlay')
 
   // 10. A library component that cannot be loaded must not break anything
   W = makeWorld()

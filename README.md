@@ -4,10 +4,23 @@ A Figma plugin that shows and checks touch targets, built as one accordion secti
 
 ## What it does
 
-- **Targets: Show / Hide.** Draws each tappable layer's hit area over the selected frame: green is full size, amber is reduced, red is too small. Nothing in the design moves. The targets stay on that frame until you press Hide, and redraw when the design changes.
+- **Targets: Show / Hide.** Draws each tappable layer's hit area over the selected frame: green is full size, amber is reduced, red is too small. Nothing in the design moves. The targets stay on that frame until you press Hide, and follow the design as you edit: moving or resizing a layer moves its target a moment later.
 - **Size.** Pick `iOS – 44` or `Android – 48` on a frame. These are the platforms' own minimums: Apple's guidelines ask for a 44 × 44 pt hit region, and Material Design and Google's Android accessibility guidance ask for 48 × 48 dp. Every layer inside it follows and shows `auto (iOS)` or `auto (Android)`. A nested frame can pick its own. With nothing picked anywhere, iOS is used.
 - **This layer / This component.** Turn a touch target on or off for one layer, or for every copy of a component in the file. Use it when the plugin gets a layer wrong.
 - **Containers: Add / Remove.** Add wraps small tappable layers in a frame of the target size, so the layout shifts. Remove undoes it.
+
+The window can be resized by dragging its bottom-right corner.
+
+## How it keeps up with the design
+
+Figma runs plugins on its main thread and has no overlay for them, so the plugin keeps its work per change small:
+
+- It remembers which layers are tappable. A move only re-reads their positions.
+- Targets are moved in place. Only new ones are created.
+- Figma reports the plugin's own drawing back to it; those reports are ignored.
+- Adding, deleting, renaming, hiding or re-parenting a layer triggers a full look, and one more runs shortly after you pause.
+
+Targets follow just after a change, not during a drag: Figma tells a plugin about a change only once it has happened.
 
 ## How it finds tappable layers
 

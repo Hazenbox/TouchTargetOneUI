@@ -223,8 +223,18 @@
   function platformFor(node) {
     return ownPlatform(node) || inheritedPlatform(node);
   }
-  function minFor(node) {
-    return SIZES[platformFor(node)];
+  function inheritedWithMemo(node, memo) {
+    const p = node.parent;
+    if (!p || p.type === "PAGE" || p.type === "DOCUMENT") return DEFAULT_PLATFORM;
+    const known = memo.get(p.id);
+    if (known) return known;
+    const v = ownPlatform(p) || inheritedWithMemo(p, memo);
+    memo.set(p.id, v);
+    return v;
+  }
+  function minFor(node, memo) {
+    if (!memo) return SIZES[platformFor(node)];
+    return SIZES[ownPlatform(node) || inheritedWithMemo(node, memo)];
   }
   function hasInstanceAncestor(node) {
     let p = node.parent;
@@ -247,9 +257,14 @@
     return !!p && (p.type === "PAGE" || p.type === "SECTION") && isScreenSized(node);
   }
   var componentMarks = {};
+  var componentMarksRaw = "";
   function loadComponentMarks() {
+    const raw = figma.root.getPluginData(KEY_COMPONENTS) || "{}";
+    if (raw === componentMarksRaw) return;
+    componentMarksRaw = raw;
+    cache = null;
     try {
-      componentMarks = JSON.parse(figma.root.getPluginData(KEY_COMPONENTS) || "{}");
+      componentMarks = JSON.parse(raw);
     } catch (e) {
       componentMarks = {};
     }
@@ -296,12 +311,17 @@
   function isWrapper(node) {
     return !!node && node.type === "FRAME" && node.getPluginData(KEY_WRAPPER) !== "";
   }
-  async function collect(roots) {
+  var breathe = () => new Promise((resolve) => setTimeout(resolve, 0));
+  async function collect(roots, visited) {
     const found = [];
     const anyComponentMarks = Object.keys(componentMarks).length > 0;
+    let steps = 0;
     async function walk(node, insideInstance) {
+      if (++steps % 400 === 0) await breathe();
+      if (node.removed) return;
       if (!node.visible) return;
       if (node.getPluginData(KEY_OVERLAY)) return;
+      if (visited) visited.add(node.id);
       if (!isWrapper(node)) {
         const mark = node.getPluginData(KEY_MARK);
         const reason = mark === "yes" ? "marked" : mark === "no" ? null : await autoReason(node, anyComponentMarks);
@@ -312,10 +332,15 @@
       }
       if ("children" in node) {
         const inside = insideInstance || node.type === "INSTANCE";
-        for (const child of node.children) await walk(child, inside);
+        for (const child of node.children.slice()) await walk(child, inside);
       }
     }
-    for (const root of roots) await walk(root, hasInstanceAncestor(root));
+    for (const root of roots) {
+      try {
+        await walk(root, hasInstanceAncestor(root));
+      } catch (e) {
+      }
+    }
     return found;
   }
   var pinnedIds = null;
@@ -367,11 +392,10 @@
   }
   function contextOf(node) {
     const { top, component } = placeOf(node);
-    if (component && standsAlone(component, top)) return { group: component.id };
-    if (top === node) return { group: node.parent ? node.parent.id : node.id };
-    let screen;
-    if (top.type !== "COMPONENT_SET" && top.absoluteBoundingBox && isScreenSized(top)) screen = rectOf(top);
-    return { group: top.id, screen };
+    if (component && standsAlone(component, top)) return { group: component.id, screenTop: null };
+    if (top === node) return { group: node.parent ? node.parent.id : node.id, screenTop: null };
+    const isScreenTop = top.type !== "COMPONENT_SET" && !!top.absoluteBoundingBox && isScreenSized(top);
+    return { group: top.id, screenTop: isScreenTop ? top : null };
   }
   function contextRootOf(node) {
     const { top, component } = placeOf(node);
@@ -385,31 +409,8 @@
     }
     return false;
   }
-  async function scan() {
-    const roots = await scopeRoots();
-    const contexts = [];
-    const seenContext = /* @__PURE__ */ new Set();
-    for (const r of roots) {
-      const c = contextRootOf(r);
-      if (!seenContext.has(c.id)) {
-        seenContext.add(c.id);
-        contexts.push(c);
-      }
-    }
-    const seen = /* @__PURE__ */ new Set();
-    const all = (await collect(contexts)).filter((f) => seen.has(f.node.id) ? false : (seen.add(f.node.id), true));
-    const inputs = all.map((f) => {
-      const ctx = contextOf(f.node);
-      return {
-        id: f.node.id,
-        visual: rectOf(f.node),
-        min: minFor(f.node),
-        fixed: f.wrapper && f.wrapper.absoluteBoundingBox ? rectOf(f.wrapper) : void 0,
-        clip: ctx.screen,
-        group: ctx.group
-      };
-    });
-    const allOuts = resolveTargets(inputs, FLOOR);
+  var cache = null;
+  function scopeTest(roots) {
     const rootIds = new Set(roots.map((r) => r.id));
     const ancestorIds = /* @__PURE__ */ new Set();
     for (const r of roots) {
@@ -419,11 +420,72 @@
         p = p.parent;
       }
     }
+    return (node) => isWithin(node, rootIds) || ancestorIds.has(node.id);
+  }
+  async function buildCache(roots, rootKey) {
+    const contexts = [];
+    const seenContext = /* @__PURE__ */ new Set();
+    for (const r of roots) {
+      const c = contextRootOf(r);
+      if (!seenContext.has(c.id)) {
+        seenContext.add(c.id);
+        contexts.push(c);
+      }
+    }
+    const visited = /* @__PURE__ */ new Set();
+    const seen = /* @__PURE__ */ new Set();
+    const all = (await collect(contexts, visited)).filter((f) => seen.has(f.node.id) ? false : (seen.add(f.node.id), true));
+    const inScope = scopeTest(roots);
+    const entries = all.map((f) => {
+      const ctx = contextOf(f.node);
+      return { f, group: ctx.group, screenTop: ctx.screenTop, inScope: inScope(f.node) };
+    });
+    return { rootKey, entries, visited };
+  }
+  async function scan(mode) {
+    const roots = await scopeRoots();
+    const rootKey = roots.map((r) => r.id).join(",");
+    let c = cache;
+    const reusable = !!c && mode !== "full" && c.rootKey === rootKey && c.entries.every((e) => !e.f.node.removed && !(e.f.wrapper && e.f.wrapper.removed));
+    if (!c || !reusable) {
+      c = cache = await buildCache(roots, rootKey);
+    } else if (mode === "reparent") {
+      const inScope = scopeTest(roots);
+      for (const e of c.entries) {
+        const ctx = contextOf(e.f.node);
+        e.group = ctx.group;
+        e.screenTop = ctx.screenTop;
+        e.inScope = inScope(e.f.node);
+        e.f.wrapper = isWrapper(e.f.node.parent) ? e.f.node.parent : null;
+        e.f.insideInstance = hasInstanceAncestor(e.f.node);
+      }
+    }
+    const memo = /* @__PURE__ */ new Map();
+    const screens = /* @__PURE__ */ new Map();
+    const inputs = c.entries.map((e) => {
+      let clip;
+      if (e.screenTop) {
+        clip = screens.get(e.screenTop.id);
+        if (!clip && e.screenTop.absoluteBoundingBox) {
+          clip = rectOf(e.screenTop);
+          screens.set(e.screenTop.id, clip);
+        }
+      }
+      return {
+        id: e.f.node.id,
+        visual: rectOf(e.f.node),
+        min: minFor(e.f.node, memo),
+        fixed: e.f.wrapper && e.f.wrapper.absoluteBoundingBox ? rectOf(e.f.wrapper) : void 0,
+        clip,
+        group: e.group
+      };
+    });
+    const allOuts = resolveTargets(inputs, FLOOR);
     const found = [];
     const outs = [];
-    all.forEach((f, i) => {
-      if (!isWithin(f.node, rootIds) && !ancestorIds.has(f.node.id)) return;
-      found.push(f);
+    c.entries.forEach((e, i) => {
+      if (!e.inScope) return;
+      found.push(e.f);
       outs.push(allOuts[i]);
     });
     return { roots, found, outs };
@@ -434,52 +496,150 @@
     small: { r: 0.86, g: 0.2, b: 0.2 },
     off: { r: 0.5, g: 0.5, b: 0.5 }
   };
+  var STATUS_WORD = { ok: "full", reduced: "reduced", small: "too small", off: "off" };
+  var differs = (a, b) => Math.abs(a - b) > 0.01;
   var overlayRef = null;
+  var overlayOrigin = { x: 0, y: 0 };
+  var drawn = /* @__PURE__ */ new Map();
+  var ownIds = /* @__PURE__ */ new Set();
+  var retiredIds = /* @__PURE__ */ new Set();
+  var lastOwnWrite = 0;
+  function retire(id) {
+    ownIds.delete(id);
+    if (retiredIds.size > 2e4) retiredIds.clear();
+    retiredIds.add(id);
+  }
   function removeOverlay() {
-    if (overlayRef && !overlayRef.removed) overlayRef.remove();
+    if (overlayRef && !overlayRef.removed) {
+      overlayRef.remove();
+      lastOwnWrite = Date.now();
+    }
+    Array.from(ownIds).forEach(retire);
     overlayRef = null;
+    drawn = /* @__PURE__ */ new Map();
     figma.currentPage.findChildren((n) => n.getPluginData(KEY_OVERLAY) === SESSION).forEach((n) => n.remove());
   }
   function removeLeftoverOverlays() {
     if (!earlierSessions.length) return;
     figma.currentPage.findChildren((n) => earlierSessions.indexOf(n.getPluginData(KEY_OVERLAY)) >= 0).forEach((n) => n.remove());
   }
-  function drawOverlay(s) {
-    removeOverlay();
-    const shown = s.outs.filter((o) => o.status !== "off" && o.effective.w > 0 && o.effective.h > 0);
-    if (!shown.length) return;
-    const minX = Math.min(...shown.map((o) => o.effective.x));
-    const minY = Math.min(...shown.map((o) => o.effective.y));
-    const maxX = Math.max(...shown.map((o) => o.effective.x + o.effective.w));
-    const maxY = Math.max(...shown.map((o) => o.effective.y + o.effective.h));
-    const frame = figma.createFrame();
-    frame.name = "Touch targets (overlay, removed when the plugin closes)";
-    frame.setPluginData(KEY_OVERLAY, SESSION);
-    frame.fills = [];
-    frame.clipsContent = false;
-    figma.currentPage.appendChild(frame);
-    frame.x = minX;
-    frame.y = minY;
-    frame.resize(Math.max(1, maxX - minX), Math.max(1, maxY - minY));
-    const nameById = {};
-    s.found.forEach((f) => nameById[f.node.id] = f.node.name);
-    for (const o of shown) {
-      const r = figma.createRectangle();
-      r.name = `${nameById[o.id]} \xB7 ${fmt(o.effective.w)}\xD7${fmt(o.effective.h)} \xB7 ${o.status}`;
-      frame.appendChild(r);
-      r.x = o.effective.x - minX;
-      r.y = o.effective.y - minY;
-      r.resize(Math.max(0.01, o.effective.w), Math.max(0.01, o.effective.h));
-      r.cornerRadius = 4;
-      r.fills = [{ type: "SOLID", color: COLORS[o.status], opacity: 0.14 }];
-      r.strokes = [{ type: "SOLID", color: COLORS[o.status] }];
-      r.strokeWeight = 1;
-      r.strokeAlign = "INSIDE";
-      r.dashPattern = [3, 3];
+  function syncOverlay(s, careful) {
+    const shown = [];
+    s.outs.forEach((o, i) => {
+      if (o.status !== "off" && o.effective.w > 0 && o.effective.h > 0) shown.push({ o, name: s.found[i].node.name });
+    });
+    if (!shown.length) {
+      removeOverlay();
+      return;
     }
-    frame.expanded = false;
-    frame.locked = true;
-    overlayRef = frame;
+    let wrote = false;
+    if (!overlayRef || overlayRef.removed) {
+      removeOverlay();
+      const minX = Math.min(...shown.map((x) => x.o.effective.x));
+      const minY = Math.min(...shown.map((x) => x.o.effective.y));
+      const maxX = Math.max(...shown.map((x) => x.o.effective.x + x.o.effective.w));
+      const maxY = Math.max(...shown.map((x) => x.o.effective.y + x.o.effective.h));
+      const frame2 = figma.createFrame();
+      frame2.name = "Touch targets (overlay, removed when the plugin closes)";
+      frame2.setPluginData(KEY_OVERLAY, SESSION);
+      frame2.fills = [];
+      frame2.clipsContent = false;
+      figma.currentPage.appendChild(frame2);
+      frame2.x = minX;
+      frame2.y = minY;
+      frame2.resize(Math.max(1, maxX - minX), Math.max(1, maxY - minY));
+      frame2.expanded = false;
+      frame2.locked = true;
+      overlayOrigin = { x: minX, y: minY };
+      overlayRef = frame2;
+      ownIds.add(frame2.id);
+      wrote = true;
+    }
+    const frame = overlayRef;
+    if (careful && (differs(frame.x, overlayOrigin.x) || differs(frame.y, overlayOrigin.y))) {
+      frame.x = overlayOrigin.x;
+      frame.y = overlayOrigin.y;
+      wrote = true;
+    }
+    const seen = /* @__PURE__ */ new Set();
+    for (const { o, name } of shown) {
+      seen.add(o.id);
+      const e = o.effective;
+      const x = e.x - overlayOrigin.x;
+      const y = e.y - overlayOrigin.y;
+      const w = Math.max(0.01, e.w);
+      const h = Math.max(0.01, e.h);
+      const sig = `${x},${y},${w},${h}`;
+      let d = drawn.get(o.id);
+      if (d && careful) {
+        if (d.rect.removed) {
+          retire(d.rect.id);
+          drawn.delete(o.id);
+          d = void 0;
+        } else if (differs(d.rect.x, x) || differs(d.rect.y, y) || differs(d.rect.width, w) || differs(d.rect.height, h)) {
+          d.sig = "";
+        }
+      }
+      if (!d) {
+        const rect = figma.createRectangle();
+        frame.appendChild(rect);
+        rect.cornerRadius = 4;
+        rect.strokeWeight = 1;
+        rect.strokeAlign = "INSIDE";
+        rect.dashPattern = [3, 3];
+        ownIds.add(rect.id);
+        d = { rect, sig: "", status: "", label: "" };
+        drawn.set(o.id, d);
+      }
+      if (d.sig !== sig) {
+        d.rect.x = x;
+        d.rect.y = y;
+        d.rect.resize(w, h);
+        d.sig = sig;
+        wrote = true;
+      }
+      if (d.status !== o.status) {
+        d.rect.fills = [{ type: "SOLID", color: COLORS[o.status], opacity: 0.14 }];
+        d.rect.strokes = [{ type: "SOLID", color: COLORS[o.status] }];
+        d.status = o.status;
+        wrote = true;
+      }
+      const label = `${name} \xB7 ${fmt(e.w)}\xD7${fmt(e.h)} \xB7 ${STATUS_WORD[o.status]}`;
+      if (d.label !== label) {
+        d.rect.name = label;
+        d.label = label;
+        wrote = true;
+      }
+    }
+    drawn.forEach((d, id) => {
+      if (seen.has(id)) return;
+      if (!d.rect.removed) d.rect.remove();
+      retire(d.rect.id);
+      drawn.delete(id);
+      wrote = true;
+    });
+    if (careful) {
+      const tracked = /* @__PURE__ */ new Set();
+      drawn.forEach((d) => tracked.add(d.rect.id));
+      for (const child of frame.children.slice()) {
+        if (tracked.has(child.id)) continue;
+        const id = child.id;
+        child.remove();
+        retire(id);
+        wrote = true;
+      }
+      figma.currentPage.findChildren((n) => n !== frame && n.getPluginData(KEY_OVERLAY) === SESSION).forEach((n) => {
+        n.remove();
+        wrote = true;
+      });
+      const siblings = frame.parent ? frame.parent.children : [];
+      const above = siblings.slice(siblings.indexOf(frame) + 1);
+      if (frame.parent && above.some((n) => !n.getPluginData(KEY_OVERLAY))) {
+        frame.parent.appendChild(frame);
+        wrote = true;
+      }
+    }
+    if (wrote) lastOwnWrite = Date.now();
   }
   function canHoldWrapper(parent) {
     if (!parent) return false;
@@ -689,6 +849,8 @@
       }
       if (!names.length) return "The selected layer is not a component.";
       figma.root.setPluginData(KEY_COMPONENTS, JSON.stringify(componentMarks));
+      componentMarksRaw = "";
+      loadComponentMarks();
       return `Every "${names.join('", "')}" in this file is now ${what}.`;
     }
     let done = 0;
@@ -703,7 +865,6 @@
     return `${done} layer${done === 1 ? " is" : "s are"} now ${what}.`;
   }
   var overlayOn = false;
-  var lastDrawn = "";
   async function selectedState() {
     loadComponentMarks();
     const sel = currentSelection();
@@ -720,6 +881,8 @@
       /** What the plugin decides for the component with no choice made at all. */
       componentAuto: "not tappable",
       sizeCount: sizeTargets.length,
+      /** The size in effect on that layer, for the hint beside the picker. */
+      sizeNow: sizeFirst ? minFor(sizeFirst) : SIZES[DEFAULT_PLATFORM],
       /** The platform picked on this layer itself ('' when it follows its parents). */
       platform: sizeFirst ? ownPlatform(sizeFirst) : "",
       /** The platform it follows when nothing is picked on it. */
@@ -759,31 +922,23 @@
     if (!value) return `${where} now follows its parent: ${inheritedPlatform(targets[0]) === "ios" ? "iOS" : "Android"}.${tail}`;
     return `${where} and the layers inside it now use ${value === "ios" ? "iOS" : "Android"} targets (${SIZES[value]}).${tail}`;
   }
-  async function refresh(message) {
+  async function refresh(message, mode = "full", careful = true) {
     loadComponentMarks();
     let s = null;
     if (overlayOn) {
-      s = await scan();
+      s = await scan(mode);
       if (!s.roots.length) {
         overlayOn = false;
         pinnedIds = null;
+        cache = null;
         removeOverlay();
         message = "That frame is gone, so its targets were hidden.";
         s = null;
       } else {
-        const print = s.outs.map((o) => `${o.id}:${o.effective.x},${o.effective.y},${o.effective.w},${o.effective.h},${o.status}`).join("|");
-        if (print !== lastDrawn || !overlayRef || overlayRef.removed) {
-          drawOverlay(s);
-          lastDrawn = print;
-        } else {
-          const ref = overlayRef;
-          figma.currentPage.findChildren((n) => n !== ref && n.getPluginData(KEY_OVERLAY) === SESSION).forEach((n) => n.remove());
-          const siblings = ref.parent ? ref.parent.children : [];
-          const above = siblings.slice(siblings.indexOf(ref) + 1);
-          if (ref.parent && above.some((n) => !n.getPluginData(KEY_OVERLAY))) ref.parent.appendChild(ref);
-        }
+        syncOverlay(s, careful || mode !== "fast");
       }
     }
+    if (mode === "fast" && message === void 0) return s;
     figma.ui.postMessage({
       type: "tt:state",
       message: message === void 0 ? null : message,
@@ -809,13 +964,20 @@
       case "tt:size": {
         const v = msg.value;
         const m = await setPlatform(v === "ios" || v === "android" ? v : "");
-        lastDrawn = "";
         await refresh(m);
         break;
       }
-      case "tt:selection":
-      case "tt:live": {
+      case "tt:selection": {
         await refresh();
+        break;
+      }
+      case "tt:live": {
+        const mode = msg.mode === "fast" || msg.mode === "reparent" ? msg.mode : "full";
+        try {
+          await refresh(void 0, mode, msg.careful === true);
+        } finally {
+          liveDone(mode, msg.settle === true);
+        }
         break;
       }
       case "tt:selected": {
@@ -826,6 +988,7 @@
         if (overlayOn) {
           overlayOn = false;
           pinnedIds = null;
+          cache = null;
           removeOverlay();
           await refresh("");
           break;
@@ -837,13 +1000,13 @@
         }
         pinnedIds = roots.map((r) => r.id);
         overlayOn = true;
-        lastDrawn = "";
         try {
           const s = await refresh("");
           if (s && !s.found.length) figma.ui.postMessage({ type: "tt:note", message: `Nothing tappable found in ${namesOf(roots)}.` });
         } catch (e) {
           overlayOn = false;
           pinnedIds = null;
+          cache = null;
           removeOverlay();
           throw e;
         }
@@ -900,12 +1063,42 @@
       }
     });
   }
-  var PANEL_WIDTH = 280;
-  figma.showUI(__html__, { width: PANEL_WIDTH, height: 270, themeColors: true });
+  var WINDOW_KEY = "touch-target-window-v1";
+  var MIN_WIDTH = 240;
+  var MAX_WIDTH = 640;
+  var MAX_HEIGHT = 900;
+  var windowWidth = 280;
+  var windowExtraHeight = 0;
+  var panelHeight = 270;
+  function fitWindow() {
+    const w = Math.min(Math.max(Math.round(windowWidth), MIN_WIDTH), MAX_WIDTH);
+    const h = Math.min(Math.max(Math.ceil(panelHeight + windowExtraHeight), 120), MAX_HEIGHT);
+    figma.ui.resize(w, h);
+  }
+  figma.showUI(__html__, { width: windowWidth, height: panelHeight, themeColors: true });
+  figma.clientStorage.getAsync(WINDOW_KEY).then(
+    (saved) => {
+      const v = saved;
+      if (v && typeof v.w === "number" && v.w >= MIN_WIDTH && v.w <= MAX_WIDTH) windowWidth = v.w;
+      if (v && typeof v.extra === "number" && v.extra >= 0 && v.extra <= MAX_HEIGHT) windowExtraHeight = v.extra;
+      fitWindow();
+    },
+    () => void 0
+  );
   figma.ui.onmessage = (msg) => {
     if (msg.type === "tt:resize") {
       const h = Number(msg.height);
-      if (h > 0) figma.ui.resize(PANEL_WIDTH, Math.min(Math.max(Math.ceil(h), 120), 600));
+      if (h > 0) panelHeight = h;
+      fitWindow();
+      return;
+    }
+    if (msg.type === "tt:drag") {
+      const w = Number(msg.width);
+      const h = Number(msg.height);
+      if (w > 0) windowWidth = Math.min(Math.max(w, MIN_WIDTH), MAX_WIDTH);
+      if (h > 0) windowExtraHeight = Math.min(Math.max(0, h - panelHeight), Math.max(0, MAX_HEIGHT - panelHeight));
+      fitWindow();
+      if (msg.done === true) figma.clientStorage.setAsync(WINDOW_KEY, { w: windowWidth, extra: windowExtraHeight }).then(() => void 0, () => void 0);
       return;
     }
     enqueue(msg);
@@ -915,13 +1108,137 @@
     if (selectionTimer !== void 0) clearTimeout(selectionTimer);
     selectionTimer = setTimeout(() => enqueue({ type: "tt:selected" }), 200);
   });
+  var STRUCTURAL = {
+    name: true,
+    visible: true,
+    pluginData: true,
+    reactions: true,
+    type: true,
+    componentProperties: true,
+    componentPropertyDefinitions: true,
+    componentPropertyReferences: true
+  };
+  var LIVE_DELAY = 60;
+  var OWN_ECHO_WINDOW = 800;
+  var SETTLE_DELAY = 1500;
+  var SETTLE_MAX_WAIT = 4e3;
+  var freshPending = () => ({ any: false, full: false, reparent: false, careful: false, created: false, echo: false, settle: false });
+  var pending = freshPending();
   var liveTimer;
-  function onNodeChange() {
-    if (liveTimer !== void 0) clearTimeout(liveTimer);
-    liveTimer = setTimeout(() => {
-      if (overlayOn) enqueue({ type: "tt:live" });
-      else removeOverlay();
-    }, 350);
+  var liveRunning = false;
+  var settleTimer;
+  var settleDeadline = 0;
+  var settleFull = false;
+  function scheduleLive(delay = LIVE_DELAY) {
+    if (liveTimer === void 0) liveTimer = setTimeout(fireLive, delay);
+  }
+  function fireLive() {
+    liveTimer = void 0;
+    if (liveRunning) return;
+    const p = pending;
+    pending = freshPending();
+    if (!overlayOn) {
+      if (p.careful || p.created) removeOverlay();
+      return;
+    }
+    if (!p.any) {
+      if (p.echo) armSettle(false);
+      return;
+    }
+    liveRunning = true;
+    enqueue({ type: "tt:live", mode: p.full ? "full" : p.reparent ? "reparent" : "fast", careful: p.careful || p.full, settle: p.settle });
+  }
+  function liveDone(mode, wasSettle) {
+    liveRunning = false;
+    if (mode === "full") {
+      if (settleTimer !== void 0) clearTimeout(settleTimer);
+      settleTimer = void 0;
+      settleFull = false;
+    } else if (!wasSettle && overlayOn) {
+      armSettle(true);
+    }
+    if (pending.any || pending.echo || pending.created) scheduleLive();
+  }
+  function armSettle(full) {
+    if (full) settleFull = true;
+    const now = Date.now();
+    if (settleTimer === void 0) settleDeadline = now + SETTLE_MAX_WAIT;
+    else clearTimeout(settleTimer);
+    const wait = Math.max(0, Math.min(SETTLE_DELAY, settleDeadline - now));
+    settleTimer = setTimeout(() => {
+      settleTimer = void 0;
+      if (!overlayOn) return;
+      pending.any = true;
+      pending.careful = true;
+      pending.settle = true;
+      if (settleFull) pending.full = true;
+      settleFull = false;
+      scheduleLive(0);
+    }, wait);
+  }
+  function isOverlayLayer(node) {
+    if (node.getPluginData(KEY_OVERLAY)) return true;
+    const p = node.parent;
+    return !!p && p.type !== "PAGE" && p.type !== "DOCUMENT" && !!p.getPluginData(KEY_OVERLAY);
+  }
+  function onNodeChange(event) {
+    const longAfterDrawing = Date.now() - lastOwnWrite > OWN_ECHO_WINDOW;
+    for (const c of event.nodeChanges) {
+      if (c.type === "CREATE") pending.created = true;
+      if (retiredIds.has(c.id)) {
+        if (c.type !== "DELETE") {
+          pending.any = true;
+          pending.careful = true;
+        }
+        continue;
+      }
+      if (ownIds.has(c.id)) {
+        if (c.type === "DELETE" || longAfterDrawing) {
+          pending.any = true;
+          pending.careful = true;
+        } else {
+          pending.echo = true;
+        }
+        continue;
+      }
+      const node = c.node;
+      if (c.origin === "REMOTE" && !node.removed) {
+        try {
+          if (isOverlayLayer(node)) continue;
+        } catch (e) {
+        }
+      }
+      pending.any = true;
+      if (c.type !== "PROPERTY_CHANGE") {
+        pending.full = true;
+        continue;
+      }
+      for (const p of c.properties) {
+        if (p === "parent") {
+          let stateLayer = false;
+          try {
+            stateLayer = !node.removed && isStateLayerName(node.name);
+          } catch (e) {
+            stateLayer = true;
+          }
+          if (cache && cache.visited.has(c.id) && !stateLayer) pending.reparent = true;
+          else pending.full = true;
+        } else if (STRUCTURAL[p]) {
+          pending.full = true;
+        } else if (p === "width" || p === "height") {
+          let nearScreenSize = true;
+          try {
+            const n = node;
+            nearScreenSize = !node.removed && n.width >= 280 && n.height >= 440;
+          } catch (e) {
+            nearScreenSize = true;
+          }
+          if (nearScreenSize) pending.full = true;
+          else pending.reparent = true;
+        }
+      }
+    }
+    if (pending.any || pending.echo || pending.created) scheduleLive();
   }
   var watchedPage = null;
   function watchCurrentPage() {
@@ -933,7 +1250,7 @@
   figma.on("currentpagechange", () => {
     overlayOn = false;
     pinnedIds = null;
-    lastDrawn = "";
+    cache = null;
     removeOverlay();
     removeLeftoverOverlays();
     watchCurrentPage();

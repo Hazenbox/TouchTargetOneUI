@@ -67,7 +67,7 @@ function makeWorld(opts = {}) {
     setBoundVariable() {}
     on(t, f) { (this._on = this._on || []).push(f) }
     off(t, f) { this._on = (this._on || []).filter((g) => g !== f) }
-    fire() { (this._on || []).slice().forEach((f) => f({ nodeChanges: [] })) }
+    fire(changes) { (this._on || []).slice().forEach((f) => f({ nodeChanges: changes })) }
   }
 
   const root = new N('DOCUMENT', 'doc')
@@ -117,7 +117,12 @@ function makeWorld(opts = {}) {
     N, figma, page, page2, root, posted, handlers, byId,
     async send(type, extra) { figma.ui.onmessage(Object.assign({ type: 'tt:' + type }, extra || {})); await wait(30) },
     async select(nodes) { page.selection = nodes; handlers.selectionchange.forEach((f) => f()); await wait(260) },
-    async nodechange() { page.fire(); await wait(420) },
+    // With no argument: something was added somewhere (the plugin must look at everything again).
+    // Pass changes to describe an edit: W.moved(node), W.changed(node, ['name']), ...
+    async nodechange(changes) { page.fire(changes || [{ id: 'new-layer', type: 'CREATE', origin: 'LOCAL', node: {} }]); await wait(140) },
+    moved: (n) => ({ id: n.id, type: 'PROPERTY_CHANGE', origin: 'LOCAL', node: n, properties: ['x', 'y', 'relativeTransform'] }),
+    changed: (n, properties) => ({ id: n.id, type: 'PROPERTY_CHANGE', origin: 'LOCAL', node: n, properties }),
+    deleted: (n) => ({ id: n.id, type: 'DELETE', origin: 'LOCAL', node: { removed: true, id: n.id } }),
     lastState() { return posted.filter((m) => m.type === 'tt:state').slice(-1)[0] },
     overlays() { return page.children.filter((n) => n.getPluginData('tt-overlay')) },
     wait,
