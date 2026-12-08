@@ -1,8 +1,21 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { LayerLike, Rect, bottom, contains, divide, expand, hasDirectStateLayer, hasStateLayer, isStateLayerName, overlapArea, resolveTargets, right, statusOf } from './core'
+import { LayerLike, Rect, bottom, contains, divide, expand, firstPlatform, hasDirectStateLayer, hasStateLayer, isStateLayerName, overlapArea, resolveTargets, right, statusOf } from './core'
 
 const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 0.001, `${a} is not ${b}`)
+
+test('a layer follows the nearest platform picked around it', () => {
+  // Nothing picked anywhere: the default.
+  assert.equal(firstPlatform(['', '', ''], 'ios'), 'ios')
+  // Picked on the screen (outermost): every layer inside follows.
+  assert.equal(firstPlatform(['', '', 'android'], 'ios'), 'android')
+  // Picked on a nested frame too: the nearer pick wins.
+  assert.equal(firstPlatform(['', 'ios', 'android'], 'ios'), 'ios')
+  // Picked on the layer itself.
+  assert.equal(firstPlatform(['android', 'ios'], 'ios'), 'android')
+  // Anything unexpected is ignored.
+  assert.equal(firstPlatform(['auto', 'web', 'android'], 'ios'), 'android')
+})
 
 const layer = (name: string, type = 'FRAME', children?: LayerLike[]): LayerLike => ({ name, type, children })
 

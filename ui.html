@@ -60,7 +60,7 @@
     </div>
     <div class="row">
       <span class="label">Size</span>
-      <span class="pick"><select id="ttSize" title="auto reads the size variable"></select></span>
+      <span class="pick"><select id="ttSize" title="Pick iOS or Android on a frame. Layers inside it follow."></select></span>
     </div>
     <div class="row">
       <span class="label">This layer</span>
@@ -109,7 +109,19 @@
     select.disabled = !!disabled
   }
 
+  const platformName = (p) => (p === 'android' ? 'Android' : 'iOS')
+
   function renderSelected(sel) {
+    // Size: the platform picked on the selected frame. Layers inside follow it, shown as auto.
+    if (!sel.sizeCount) {
+      setOptions($('ttSize'), [['', 'select a frame']], '', true)
+    } else {
+      setOptions($('ttSize'), [
+        ['', 'auto (' + platformName(sel.platformAuto) + ')'],
+        ['ios', 'iOS – ' + sel.sizes.ios],
+        ['android', 'Android – ' + sel.sizes.android],
+      ], sel.platform, false)
+    }
     if (!sel.count) {
       setOptions($('ttLayer'), [['', 'select a layer']], '', true)
       setOptions($('ttComponent'), [['', 'select a layer']], '', true)
@@ -124,12 +136,6 @@
   }
 
   function render(s) {
-    setOptions($('ttSize'), [
-      ['auto', 'auto (' + s.size.auto + ')'],
-      ['ios', 'iOS – ' + s.size.presets.ios],
-      ['android', 'Android – ' + s.size.presets.android],
-    ], s.size.choice, false)
-    $('ttSize').title = s.size.fromVariable ? 'auto reads ' + s.size.fromVariable : 'auto uses ' + s.size.auto + ': no size variable in this file'
     $('ttOverlay').textContent = s.overlayOn ? 'Hide' : 'Show'
     $('ttOverlay').className = 'control' + (s.overlayOn ? ' on' : '')
     if (s.message !== null) showMessage(s.message)

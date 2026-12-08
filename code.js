@@ -21,6 +21,10 @@
   var EPS = 0.01;
   var right = (r) => r.x + r.w;
   var bottom = (r) => r.y + r.h;
+  function firstPlatform(picked, fallback) {
+    for (const v of picked) if (v === "ios" || v === "android") return v;
+    return fallback;
+  }
   function isStateLayerName(name) {
     return name.toLowerCase().replace(/[^a-z0-9]/g, "").indexOf("statelayer") >= 0;
   }
@@ -199,59 +203,27 @@
   var KEY_WRAPPER = "tt-wrapper";
   var KEY_MARK = "tt-mark";
   var KEY_COMPONENTS = "tt-components";
-  var SETTINGS_KEY = "touch-target-settings-v1";
-  var DEFAULTS = { size: "auto" };
-  var VARIABLE_NAME = "touchTarget/min";
-  var PRESETS = { ios: 44, android: 40 };
-  var FALLBACK_SIZE = 44;
+  var KEY_PLATFORM = "tt-platform";
+  var SIZES = { ios: 44, android: 40 };
+  var DEFAULT_PLATFORM = "ios";
   var FLOOR = 24;
-  var settings = __spreadValues({}, DEFAULTS);
   var USER = figma.currentUser && figma.currentUser.id ? figma.currentUser.id : "anon";
   var SESSION = `${USER}:${Date.now()}`;
-  var token = { variable: null, collection: null, source: "none", lookedUp: "" };
-  var norm = (name) => name.toLowerCase().replace(/[^a-z0-9]/g, "");
-  function pickByName(list, wanted) {
-    return list.find((v) => norm(v.name) === wanted) || list.find((v) => norm(v.name).endsWith(wanted));
+  function ownPlatform(node) {
+    if (node.type === "DOCUMENT" || node.type === "PAGE") return "";
+    const v = node.getPluginData(KEY_PLATFORM);
+    return v === "ios" || v === "android" ? v : "";
   }
-  async function findToken(force) {
-    const wanted = norm(VARIABLE_NAME);
-    if (!force && token.lookedUp === wanted) return token;
-    token = { variable: null, collection: null, source: "none", lookedUp: wanted };
-    if (!wanted) return token;
-    const local = pickByName(await figma.variables.getLocalVariablesAsync("FLOAT"), wanted);
-    if (local) {
-      token.variable = local;
-      token.collection = await figma.variables.getVariableCollectionByIdAsync(local.variableCollectionId);
-      token.source = "local";
-      return token;
-    }
-    try {
-      const collections = await figma.teamLibrary.getAvailableLibraryVariableCollectionsAsync();
-      for (const c of collections) {
-        const vars = await figma.teamLibrary.getVariablesInLibraryCollectionAsync(c.key);
-        const hit = pickByName(vars.filter((v) => v.resolvedType === "FLOAT"), wanted);
-        if (hit) {
-          const imported = await figma.variables.importVariableByKeyAsync(hit.key);
-          token.variable = imported;
-          token.collection = await figma.variables.getVariableCollectionByIdAsync(imported.variableCollectionId);
-          token.source = "library";
-          return token;
-        }
-      }
-    } catch (e) {
-    }
-    return token;
+  function inheritedPlatform(node) {
+    const picked = [];
+    for (let p = node.parent; p; p = p.parent) picked.push(ownPlatform(p));
+    return firstPlatform(picked, DEFAULT_PLATFORM);
+  }
+  function platformFor(node) {
+    return ownPlatform(node) || inheritedPlatform(node);
   }
   function minFor(node) {
-    if (settings.size !== "auto") return PRESETS[settings.size];
-    if (token.variable) {
-      try {
-        const v = token.variable.resolveForConsumer(node).value;
-        if (typeof v === "number" && v > 0) return v;
-      } catch (e) {
-      }
-    }
-    return FALLBACK_SIZE;
+    return SIZES[platformFor(node)];
   }
   function hasInstanceAncestor(node) {
     let p = node.parent;
@@ -409,7 +381,6 @@
     return false;
   }
   async function scan() {
-    await findToken(false);
     const roots = await scopeRoots();
     const contexts = [];
     const seenContext = /* @__PURE__ */ new Set();
@@ -583,13 +554,8 @@
         parent.insertChild(index, wrapper);
         wrapper.appendChild(node);
         if (node.layoutPositioning !== "AUTO") node.layoutPositioning = "AUTO";
-        if (settings.size === "auto" && token.variable) {
-          wrapper.setBoundVariable("minWidth", token.variable);
-          wrapper.setBoundVariable("minHeight", token.variable);
-        } else {
-          wrapper.minWidth = min;
-          wrapper.minHeight = min;
-        }
+        wrapper.minWidth = min;
+        wrapper.minHeight = min;
         if (flow) {
           setSizing(wrapper, saved.h === "FILL" ? "FILL" : "HUG", saved.v === "FILL" ? "FILL" : "HUG");
           setSizing(node, saved.h, saved.v);
@@ -712,6 +678,8 @@
   async function selectedState() {
     const sel = currentSelection();
     const first = sel[0];
+    const sizeTargets = await sizeRoots();
+    const sizeFirst = sizeTargets[0];
     const state = {
       count: sel.length,
       mark: first ? first.getPluginData(KEY_MARK) : "",
@@ -720,7 +688,13 @@
       isComponent: false,
       componentMark: "",
       /** What the plugin decides for the component with no choice made at all. */
-      componentAuto: "not tappable"
+      componentAuto: "not tappable",
+      sizeCount: sizeTargets.length,
+      /** The platform picked on this layer itself ('' when it follows its parents). */
+      platform: sizeFirst ? ownPlatform(sizeFirst) : "",
+      /** The platform it follows when nothing is picked on it. */
+      platformAuto: sizeFirst ? inheritedPlatform(sizeFirst) : DEFAULT_PLATFORM,
+      sizes: SIZES
     };
     if (!first) return state;
     state.auto = await autoReason(first, Object.keys(componentMarks).length > 0) ? "tappable" : "not tappable";
@@ -731,6 +705,27 @@
       state.componentAuto = await autoReason(first, false) ? "tappable" : "not tappable";
     }
     return state;
+  }
+  async function sizeRoots() {
+    const sel = currentSelection();
+    if (sel.length) return sel;
+    return pinnedIds ? nodesByIds(pinnedIds) : [];
+  }
+  async function setPlatform(value) {
+    const targets = await sizeRoots();
+    if (!targets.length) return "Select a frame first.";
+    let done = 0;
+    for (const n of targets) {
+      try {
+        n.setPluginData(KEY_PLATFORM, value);
+        done++;
+      } catch (e) {
+      }
+    }
+    if (!done) return "Figma did not allow a change on this layer.";
+    const where = namesOf(targets);
+    if (!value) return `${where} now follows its parent: ${inheritedPlatform(targets[0]) === "ios" ? "iOS" : "Android"}.`;
+    return `${where} and the layers inside it now use ${value === "ios" ? "iOS" : "Android"} targets (${SIZES[value]}).`;
   }
   async function refresh(message) {
     loadComponentMarks();
@@ -753,20 +748,10 @@
         }
       }
     }
-    let autoSize = FALLBACK_SIZE;
-    const anchor = s && s.roots[0] || currentSelection()[0];
-    if (token.variable && anchor) {
-      try {
-        const v = token.variable.resolveForConsumer(anchor).value;
-        if (typeof v === "number" && v > 0) autoSize = v;
-      } catch (e) {
-      }
-    }
     figma.ui.postMessage({
       type: "tt:state",
       message: message === void 0 ? null : message,
       overlayOn,
-      size: { choice: settings.size, auto: autoSize, fromVariable: token.variable ? token.variable.name : "", presets: PRESETS },
       selected: await selectedState()
     });
     return s;
@@ -774,20 +759,15 @@
   async function handle(msg) {
     switch (msg.type) {
       case "tt:init": {
-        const saved = await figma.clientStorage.getAsync(SETTINGS_KEY);
-        const size = saved ? saved.size : void 0;
-        settings = { size: size === "ios" || size === "android" ? size : "auto" };
         removeLeftoverOverlays();
-        await findToken(true);
         await refresh("");
         break;
       }
       case "tt:size": {
         const v = msg.value;
-        settings = { size: v === "ios" || v === "android" ? v : "auto" };
-        await figma.clientStorage.setAsync(SETTINGS_KEY, settings);
+        const m = await setPlatform(v === "ios" || v === "android" ? v : "");
         lastDrawn = "";
-        await refresh("");
+        await refresh(m);
         break;
       }
       case "tt:selection":
@@ -807,7 +787,6 @@
           await refresh("");
           break;
         }
-        if (token.source === "none") await findToken(true);
         const roots = currentSelection();
         if (!roots.length) {
           await refresh("Select a frame first.");
@@ -828,7 +807,6 @@
         break;
       }
       case "tt:apply": {
-        await findToken(true);
         const roots = await actionRoots();
         if (!roots.length) {
           await refresh("Select a frame first.");

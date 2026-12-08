@@ -60,6 +60,17 @@ const EPS = 0.01
 export const right = (r: Rect) => r.x + r.w
 export const bottom = (r: Rect) => r.y + r.h
 
+export type Platform = 'ios' | 'android'
+
+/**
+ * The platform a layer uses. `picked` lists what is picked on the layer itself, then on
+ * each parent going outward ('' where nothing is picked). The nearest pick wins.
+ */
+export function firstPlatform(picked: readonly string[], fallback: Platform): Platform {
+  for (const v of picked) if (v === 'ios' || v === 'android') return v
+  return fallback
+}
+
 /** The parts of a Figma layer the state-layer check needs. */
 export interface LayerLike {
   name: string

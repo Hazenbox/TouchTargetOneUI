@@ -1,4 +1,4 @@
-import { Rect, Status, TargetIn, TargetOut, fmt, hasDirectStateLayer, hasStateLayer, isStateLayerName, resolveTargets } from './core'
+import { Platform, Rect, Status, TargetIn, TargetOut, firstPlatform, fmt, hasDirectStateLayer, hasStateLayer, isStateLayerName, resolveTargets } from './core'
 
 // ---------------------------------------------------------------------------
 // Settings and keys
@@ -8,26 +8,14 @@ const KEY_OVERLAY = 'tt-overlay' // on the overlay frame
 const KEY_WRAPPER = 'tt-wrapper' // on an applied container
 const KEY_MARK = 'tt-mark' // 'yes' | 'no' on a layer the designer marked by hand
 const KEY_COMPONENTS = 'tt-components' // on the document: component key -> 'yes' | 'no'
-const SETTINGS_KEY = 'touch-target-settings-v1'
+const KEY_PLATFORM = 'tt-platform' // 'ios' | 'android' on a layer; layers inside it follow
 
-type SizeChoice = 'auto' | 'ios' | 'android'
-
-interface Settings {
-  /** auto reads the size variable; the two presets are fixed platform sizes. */
-  size: SizeChoice
-}
-
-const DEFAULTS: Settings = { size: 'auto' }
-
-/** The variable `auto` reads. Spelling is loose: "touchTarget.min" and "touch-target/min" match too. */
-const VARIABLE_NAME = 'touchTarget/min'
-const PRESETS: { [k in 'ios' | 'android']: number } = { ios: 44, android: 40 }
-/** Used on auto when the file has no size variable. */
-const FALLBACK_SIZE = 44
+/** The two target sizes. There is no other source: a layer is either iOS or Android. */
+const SIZES: { [k in Platform]: number } = { ios: 44, android: 40 }
+/** What a layer gets when neither it nor anything around it has a platform picked. */
+const DEFAULT_PLATFORM: Platform = 'ios'
 /** Below this a target counts as too small (the 24px minimum in the touch target guideline). */
 const FLOOR = 24
-
-let settings: Settings = { ...DEFAULTS }
 
 // Each run of the plugin tags its own overlay, so two people showing targets
 // on the same page never remove each other's.
@@ -35,72 +23,28 @@ const USER = figma.currentUser && figma.currentUser.id ? figma.currentUser.id : 
 const SESSION = `${USER}:${Date.now()}`
 
 // ---------------------------------------------------------------------------
-// Token lookup: the minimum size comes from a Figma variable when one exists
+// Platform: picked on a layer, followed by everything inside it
 // ---------------------------------------------------------------------------
 
-interface Token {
-  variable: Variable | null
-  collection: VariableCollection | null
-  source: 'local' | 'library' | 'none'
-  lookedUp: string
+function ownPlatform(node: BaseNode): Platform | '' {
+  if (node.type === 'DOCUMENT' || node.type === 'PAGE') return ''
+  const v = node.getPluginData(KEY_PLATFORM)
+  return v === 'ios' || v === 'android' ? v : ''
 }
 
-let token: Token = { variable: null, collection: null, source: 'none', lookedUp: '' }
-
-/** "touchTarget.min", "touchTarget/min" and "touch-target/min" all count as the same name. */
-const norm = (name: string) => name.toLowerCase().replace(/[^a-z0-9]/g, '')
-
-function pickByName<T extends { name: string }>(list: T[], wanted: string): T | undefined {
-  // Exact name first; otherwise allow a group prefix such as "size/touchTarget/min".
-  return list.find((v) => norm(v.name) === wanted) || list.find((v) => norm(v.name).endsWith(wanted))
+/** The platform a layer takes from the layers around it: the nearest parent with one picked, else the default. */
+function inheritedPlatform(node: BaseNode): Platform {
+  const picked: string[] = []
+  for (let p = node.parent; p; p = p.parent) picked.push(ownPlatform(p))
+  return firstPlatform(picked, DEFAULT_PLATFORM)
 }
 
-async function findToken(force: boolean): Promise<Token> {
-  const wanted = norm(VARIABLE_NAME)
-  if (!force && token.lookedUp === wanted) return token
-  token = { variable: null, collection: null, source: 'none', lookedUp: wanted }
-  if (!wanted) return token
-
-  const local = pickByName(await figma.variables.getLocalVariablesAsync('FLOAT'), wanted)
-  if (local) {
-    token.variable = local
-    token.collection = await figma.variables.getVariableCollectionByIdAsync(local.variableCollectionId)
-    token.source = 'local'
-    return token
-  }
-
-  // Not in this file: look through the libraries the file has enabled.
-  try {
-    const collections = await figma.teamLibrary.getAvailableLibraryVariableCollectionsAsync()
-    for (const c of collections) {
-      const vars = await figma.teamLibrary.getVariablesInLibraryCollectionAsync(c.key)
-      const hit = pickByName(vars.filter((v) => v.resolvedType === 'FLOAT'), wanted)
-      if (hit) {
-        const imported = await figma.variables.importVariableByKeyAsync(hit.key)
-        token.variable = imported
-        token.collection = await figma.variables.getVariableCollectionByIdAsync(imported.variableCollectionId)
-        token.source = 'library'
-        return token
-      }
-    }
-  } catch (e) {
-    // No library access (for example in a draft): fall back to the typed size.
-  }
-  return token
+function platformFor(node: BaseNode): Platform {
+  return ownPlatform(node) || inheritedPlatform(node)
 }
 
 function minFor(node: SceneNode): number {
-  if (settings.size !== 'auto') return PRESETS[settings.size]
-  if (token.variable) {
-    try {
-      const v = token.variable.resolveForConsumer(node).value
-      // A variable set to 0 (a desktop mode, say) would switch every target off: use the fallback instead.
-      if (typeof v === 'number' && v > 0) return v
-    } catch (e) {
-      // fall through
-    }
-  }
-  return FALLBACK_SIZE
+  return SIZES[platformFor(node)]
 }
 
 // ---------------------------------------------------------------------------
@@ -325,7 +269,6 @@ function isWithin(node: BaseNode, ids: Set<string>): boolean {
 }
 
 async function scan(): Promise<Scan> {
-  await findToken(false)
   const roots = await scopeRoots()
 
   // Neighbours matter even when they are not selected, so look at the whole screen
@@ -571,14 +514,8 @@ function applyContainers(found: Found[], roots: readonly SceneNode[]): ApplyResu
       wrapper.appendChild(node)
       if (node.layoutPositioning !== 'AUTO') node.layoutPositioning = 'AUTO'
 
-      // On auto the minimum is bound to the variable, so the container follows the mode it sits in.
-      if (settings.size === 'auto' && token.variable) {
-        wrapper.setBoundVariable('minWidth', token.variable)
-        wrapper.setBoundVariable('minHeight', token.variable)
-      } else {
-        wrapper.minWidth = min
-        wrapper.minHeight = min
-      }
+      wrapper.minWidth = min
+      wrapper.minHeight = min
 
       if (flow) {
         // A layer that filled its parent: the container fills, and the layer fills the container.
@@ -735,6 +672,9 @@ type Verdict = 'tappable' | 'not tappable'
 async function selectedState() {
   const sel = currentSelection()
   const first = sel[0]
+  // The Size picker works on the selection, or on the pinned frame when nothing is selected.
+  const sizeTargets = await sizeRoots()
+  const sizeFirst = sizeTargets[0]
   const state = {
     count: sel.length,
     mark: first ? first.getPluginData(KEY_MARK) : '',
@@ -744,6 +684,12 @@ async function selectedState() {
     componentMark: '',
     /** What the plugin decides for the component with no choice made at all. */
     componentAuto: 'not tappable' as Verdict,
+    sizeCount: sizeTargets.length,
+    /** The platform picked on this layer itself ('' when it follows its parents). */
+    platform: sizeFirst ? ownPlatform(sizeFirst) : '',
+    /** The platform it follows when nothing is picked on it. */
+    platformAuto: sizeFirst ? inheritedPlatform(sizeFirst) : DEFAULT_PLATFORM,
+    sizes: SIZES,
   }
   if (!first) return state
   state.auto = (await autoReason(first, Object.keys(componentMarks).length > 0)) ? 'tappable' : 'not tappable'
@@ -754,6 +700,30 @@ async function selectedState() {
     state.componentAuto = (await autoReason(first, false)) ? 'tappable' : 'not tappable'
   }
   return state
+}
+
+async function sizeRoots(): Promise<SceneNode[]> {
+  const sel = currentSelection()
+  if (sel.length) return sel
+  return pinnedIds ? nodesByIds(pinnedIds) : []
+}
+
+async function setPlatform(value: Platform | ''): Promise<string> {
+  const targets = await sizeRoots()
+  if (!targets.length) return 'Select a frame first.'
+  let done = 0
+  for (const n of targets) {
+    try {
+      n.setPluginData(KEY_PLATFORM, value)
+      done++
+    } catch (e) {
+      // Some layers inside instances cannot be written to.
+    }
+  }
+  if (!done) return 'Figma did not allow a change on this layer.'
+  const where = namesOf(targets)
+  if (!value) return `${where} now follows its parent: ${inheritedPlatform(targets[0]) === 'ios' ? 'iOS' : 'Android'}.`
+  return `${where} and the layers inside it now use ${value === 'ios' ? 'iOS' : 'Android'} targets (${SIZES[value]}).`
 }
 
 /** `message` undefined keeps whatever the panel is showing; a string replaces it. */
@@ -784,23 +754,10 @@ async function refresh(message?: string): Promise<Scan | null> {
     }
   }
 
-  // The size "auto" stands for right now: the variable where the frame sits, else the fallback.
-  let autoSize = FALLBACK_SIZE
-  const anchor = (s && s.roots[0]) || currentSelection()[0]
-  if (token.variable && anchor) {
-    try {
-      const v = token.variable.resolveForConsumer(anchor).value
-      if (typeof v === 'number' && v > 0) autoSize = v
-    } catch (e) {
-      // keep the fallback
-    }
-  }
-
   figma.ui.postMessage({
     type: 'tt:state',
     message: message === undefined ? null : message,
     overlayOn,
-    size: { choice: settings.size, auto: autoSize, fromVariable: token.variable ? token.variable.name : '', presets: PRESETS },
     selected: await selectedState(),
   })
   return s
@@ -809,20 +766,15 @@ async function refresh(message?: string): Promise<Scan | null> {
 async function handle(msg: { type: string; [k: string]: unknown }): Promise<void> {
   switch (msg.type) {
     case 'tt:init': {
-      const saved = (await figma.clientStorage.getAsync(SETTINGS_KEY)) as Partial<Settings> | undefined
-      const size = saved ? saved.size : undefined
-      settings = { size: size === 'ios' || size === 'android' ? size : 'auto' }
       removeLeftoverOverlays()
-      await findToken(true)
       await refresh('')
       break
     }
     case 'tt:size': {
       const v = msg.value
-      settings = { size: v === 'ios' || v === 'android' ? v : 'auto' }
-      await figma.clientStorage.setAsync(SETTINGS_KEY, settings)
+      const m = await setPlatform(v === 'ios' || v === 'android' ? v : '')
       lastDrawn = ''
-      await refresh('')
+      await refresh(m)
       break
     }
     case 'tt:selection':
@@ -843,8 +795,6 @@ async function handle(msg: { type: string; [k: string]: unknown }): Promise<void
         await refresh('')
         break
       }
-      // The variable may have been added since the last look.
-      if (token.source === 'none') await findToken(true)
       const roots = currentSelection()
       if (!roots.length) {
         await refresh('Select a frame first.')
@@ -867,7 +817,6 @@ async function handle(msg: { type: string; [k: string]: unknown }): Promise<void
       break
     }
     case 'tt:apply': {
-      await findToken(true)
       const roots = await actionRoots()
       if (!roots.length) {
         await refresh('Select a frame first.')
