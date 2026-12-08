@@ -4,7 +4,8 @@
   "scripts": {
     "build": "esbuild src/code.ts --bundle --format=iife --target=es2017 --outfile=code.js",
     "typecheck": "tsc -p .",
-    "test": "esbuild src/core.test.ts --bundle --platform=node --format=cjs --outfile=.test/core.test.js --log-level=warning && node --test .test/"
+    "test": "esbuild src/core.test.ts --bundle --platform=node --format=cjs --outfile=.test/core.test.js --log-level=warning && node --test .test/",
+    "smoke": "npm run -s build && node test/smoke.js"
   },
   "keywords": [],
   "author": "",

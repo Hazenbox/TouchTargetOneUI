@@ -207,8 +207,9 @@
   var SIZES = { ios: 44, android: 40 };
   var DEFAULT_PLATFORM = "ios";
   var FLOOR = 24;
-  var USER = figma.currentUser && figma.currentUser.id ? figma.currentUser.id : "anon";
-  var SESSION = `${USER}:${Date.now()}`;
+  var SESSION = `s${Date.now().toString(36)}${Math.floor(Math.random() * 1e9).toString(36)}`;
+  var SESSIONS_KEY = "touch-target-sessions-v1";
+  var earlierSessions = [];
   function ownPlatform(node) {
     if (node.type === "DOCUMENT" || node.type === "PAGE") return "";
     const v = node.getPluginData(KEY_PLATFORM);
@@ -240,9 +241,10 @@
       return t === "ON_CLICK" || t === "ON_PRESS" || t === "MOUSE_DOWN" || t === "MOUSE_UP";
     });
   }
+  var isScreenSized = (node) => node.width >= 320 && node.height >= 480;
   function isScreen(node) {
     const p = node.parent;
-    return node.type === "FRAME" && !!p && (p.type === "PAGE" || p.type === "SECTION") && node.width >= 320 && node.height >= 480;
+    return !!p && (p.type === "PAGE" || p.type === "SECTION") && isScreenSized(node);
   }
   var componentMarks = {};
   function loadComponentMarks() {
@@ -264,14 +266,14 @@
       return null;
     }
   }
-  function isComponentPart(node) {
+  function ownerComponent(node) {
     let p = node.parent;
     while (p) {
-      if (p.type === "SLOT") return false;
-      if (p.type === "INSTANCE" || p.type === "COMPONENT") return true;
+      if (p.type === "SLOT") return null;
+      if (p.type === "INSTANCE" || p.type === "COMPONENT") return p;
       p = p.parent;
     }
-    return false;
+    return null;
   }
   async function autoReason(node, anyComponentMarks) {
     if (node.type === "COMPONENT_SET" || node.type === "SECTION" || isScreen(node)) return null;
@@ -283,9 +285,12 @@
       if (forComponent === "yes") return "component";
       if (forComponent === "no") return null;
     }
-    if (isComponent && hasStateLayer(node)) return "state";
-    if (node.type === "FRAME" && hasDirectStateLayer(node) && !isComponentPart(node)) return "state";
-    if (hasTapReaction(node)) return "prototype";
+    if (isComponent && !isScreenSized(node) && hasStateLayer(node)) return "state";
+    if (node.type === "FRAME" && hasDirectStateLayer(node)) {
+      const owner = ownerComponent(node);
+      if (!owner || isScreenSized(owner)) return "state";
+    }
+    if (hasTapReaction(node) && !isScreenSized(node)) return "prototype";
     return null;
   }
   function isWrapper(node) {
@@ -331,7 +336,7 @@
     return nodes;
   }
   async function scopeRoots() {
-    return pinnedIds ? nodesByIds(pinnedIds) : currentSelection();
+    return pinnedIds ? nodesByIds(pinnedIds) : [];
   }
   async function actionRoots() {
     const sel = currentSelection();
@@ -343,34 +348,34 @@
     const b = node.absoluteBoundingBox;
     return { x: b.x, y: b.y, w: b.width, h: b.height };
   }
-  function contextOf(node) {
+  function placeOf(node) {
     let top = node;
-    let component = node.type === "COMPONENT" ? node.id : null;
+    let component = node.type === "COMPONENT" ? node : null;
     let p = node.parent;
     while (p && p.type !== "PAGE" && p.type !== "DOCUMENT") {
       if (p.type !== "SECTION") {
         top = p;
-        if (!component && p.type === "COMPONENT") component = p.id;
+        if (!component && p.type === "COMPONENT") component = top;
       }
       p = p.parent;
     }
-    if (component) return { group: component };
+    return { top, component };
+  }
+  function standsAlone(component, top) {
+    const isVariant = !!component.parent && component.parent.type === "COMPONENT_SET";
+    return isVariant || component === top || !isScreenSized(top);
+  }
+  function contextOf(node) {
+    const { top, component } = placeOf(node);
+    if (component && standsAlone(component, top)) return { group: component.id };
+    if (top === node) return { group: node.parent ? node.parent.id : node.id };
     let screen;
-    if (top !== node && (top.type === "FRAME" || top.type === "INSTANCE") && top.absoluteBoundingBox) {
-      const r = rectOf(top);
-      if (r.w >= 320 && r.h >= 480) screen = r;
-    }
+    if (top.type !== "COMPONENT_SET" && top.absoluteBoundingBox && isScreenSized(top)) screen = rectOf(top);
     return { group: top.id, screen };
   }
   function contextRootOf(node) {
-    let top = node;
-    let p = node;
-    while (p && p.type !== "PAGE" && p.type !== "DOCUMENT") {
-      if (p.type === "COMPONENT") return p;
-      if (p.type !== "SECTION") top = p;
-      p = p.parent;
-    }
-    return top;
+    const { top, component } = placeOf(node);
+    return component && standsAlone(component, top) ? component : top;
   }
   function isWithin(node, ids) {
     let p = node;
@@ -436,7 +441,8 @@
     figma.currentPage.findChildren((n) => n.getPluginData(KEY_OVERLAY) === SESSION).forEach((n) => n.remove());
   }
   function removeLeftoverOverlays() {
-    figma.currentPage.findChildren((n) => n.getPluginData(KEY_OVERLAY).indexOf(`${USER}:`) === 0).forEach((n) => n.remove());
+    if (!earlierSessions.length) return;
+    figma.currentPage.findChildren((n) => earlierSessions.indexOf(n.getPluginData(KEY_OVERLAY)) >= 0).forEach((n) => n.remove());
   }
   function drawOverlay(s) {
     removeOverlay();
@@ -594,6 +600,28 @@
     node.x = x;
     node.y = y;
   }
+  function syncContainers(roots) {
+    let changed = 0;
+    const visit = (n) => {
+      if (isWrapper(n) && n.children.length === 1 && !hasInstanceAncestor(n)) {
+        const min = minFor(n.children[0]);
+        if (n.minWidth !== min || n.minHeight !== min) {
+          try {
+            n.minWidth = min;
+            n.minHeight = min;
+            changed++;
+          } catch (e) {
+          }
+        }
+      }
+      if ("children" in n) n.children.forEach(visit);
+    };
+    roots.forEach((r) => {
+      if (isWrapper(r.parent)) visit(r.parent);
+      else visit(r);
+    });
+    return changed;
+  }
   function removeContainers(roots) {
     const wrappers = [];
     const visit = (n) => {
@@ -650,6 +678,7 @@
     if (!sel.length) return "Select a layer first.";
     const what = value === "yes" ? "tappable" : value === "no" ? "not tappable" : "back to automatic";
     if (wholeComponent) {
+      loadComponentMarks();
       const names = [];
       for (const n of sel) {
         const c = await componentOf(n);
@@ -676,6 +705,7 @@
   var overlayOn = false;
   var lastDrawn = "";
   async function selectedState() {
+    loadComponentMarks();
     const sel = currentSelection();
     const first = sel[0];
     const sizeTargets = await sizeRoots();
@@ -723,9 +753,11 @@
       }
     }
     if (!done) return "Figma did not allow a change on this layer.";
+    const resized = syncContainers(targets);
+    const tail = resized ? ` ${resized} container${resized === 1 ? "" : "s"} resized.` : "";
     const where = namesOf(targets);
-    if (!value) return `${where} now follows its parent: ${inheritedPlatform(targets[0]) === "ios" ? "iOS" : "Android"}.`;
-    return `${where} and the layers inside it now use ${value === "ios" ? "iOS" : "Android"} targets (${SIZES[value]}).`;
+    if (!value) return `${where} now follows its parent: ${inheritedPlatform(targets[0]) === "ios" ? "iOS" : "Android"}.${tail}`;
+    return `${where} and the layers inside it now use ${value === "ios" ? "iOS" : "Android"} targets (${SIZES[value]}).${tail}`;
   }
   async function refresh(message) {
     loadComponentMarks();
@@ -743,8 +775,12 @@
         if (print !== lastDrawn || !overlayRef || overlayRef.removed) {
           drawOverlay(s);
           lastDrawn = print;
-        } else if (overlayRef.parent && overlayRef.parent.children[overlayRef.parent.children.length - 1] !== overlayRef) {
-          overlayRef.parent.appendChild(overlayRef);
+        } else {
+          const ref = overlayRef;
+          figma.currentPage.findChildren((n) => n !== ref && n.getPluginData(KEY_OVERLAY) === SESSION).forEach((n) => n.remove());
+          const siblings = ref.parent ? ref.parent.children : [];
+          const above = siblings.slice(siblings.indexOf(ref) + 1);
+          if (ref.parent && above.some((n) => !n.getPluginData(KEY_OVERLAY))) ref.parent.appendChild(ref);
         }
       }
     }
@@ -759,6 +795,13 @@
   async function handle(msg) {
     switch (msg.type) {
       case "tt:init": {
+        try {
+          const stored = await figma.clientStorage.getAsync(SESSIONS_KEY);
+          earlierSessions = Array.isArray(stored) ? stored.filter((x) => typeof x === "string" && x !== SESSION) : [];
+          await figma.clientStorage.setAsync(SESSIONS_KEY, earlierSessions.concat(SESSION).slice(-8));
+        } catch (e) {
+          earlierSessions = [];
+        }
         removeLeftoverOverlays();
         await refresh("");
         break;
@@ -813,9 +856,11 @@
           break;
         }
         loadComponentMarks();
+        const resized = syncContainers(roots);
         const r = applyContainers(await collect(roots), roots);
         figma.commitUndo();
         const parts = [`${r.wrapped} container${r.wrapped === 1 ? "" : "s"} added in ${namesOf(roots)}.`];
+        if (resized) parts.push(`${resized} resized.`);
         if (r.insideInstance) parts.push(`${r.insideInstance} skipped: inside a component.`);
         if (r.notPossible) parts.push(`${r.notPossible} skipped: rotated, in a grid, or part of a main component.`);
         if (r.failed) parts.push(`${r.failed} could not be wrapped and were put back.`);
@@ -855,8 +900,16 @@
       }
     });
   }
-  figma.showUI(__html__, { width: 280, height: 300, themeColors: true });
-  figma.ui.onmessage = (msg) => enqueue(msg);
+  var PANEL_WIDTH = 280;
+  figma.showUI(__html__, { width: PANEL_WIDTH, height: 270, themeColors: true });
+  figma.ui.onmessage = (msg) => {
+    if (msg.type === "tt:resize") {
+      const h = Number(msg.height);
+      if (h > 0) figma.ui.resize(PANEL_WIDTH, Math.min(Math.max(Math.ceil(h), 120), 600));
+      return;
+    }
+    enqueue(msg);
+  };
   var selectionTimer;
   figma.on("selectionchange", () => {
     if (selectionTimer !== void 0) clearTimeout(selectionTimer);
@@ -882,6 +935,7 @@
     pinnedIds = null;
     lastDrawn = "";
     removeOverlay();
+    removeLeftoverOverlays();
     watchCurrentPage();
     enqueue({ type: "tt:selection" });
   });

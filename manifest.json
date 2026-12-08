@@ -1,5 +1,5 @@
 {
-  "name": "Touch Targets (proof of concept)",
+  "name": "Touch Targets",
   "id": "touch-targets-poc-local",
   "api": "1.0.0",
   "main": "code.js",

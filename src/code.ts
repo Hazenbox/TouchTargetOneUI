@@ -1,7 +1,7 @@
 import { Platform, Rect, Status, TargetIn, TargetOut, firstPlatform, fmt, hasDirectStateLayer, hasStateLayer, isStateLayerName, resolveTargets } from './core'
 
 // ---------------------------------------------------------------------------
-// Settings and keys
+// Keys and sizes
 // ---------------------------------------------------------------------------
 
 const KEY_OVERLAY = 'tt-overlay' // on the overlay frame
@@ -17,10 +17,12 @@ const DEFAULT_PLATFORM: Platform = 'ios'
 /** Below this a target counts as too small (the 24px minimum in the touch target guideline). */
 const FLOOR = 24
 
-// Each run of the plugin tags its own overlay, so two people showing targets
-// on the same page never remove each other's.
-const USER = figma.currentUser && figma.currentUser.id ? figma.currentUser.id : 'anon'
-const SESSION = `${USER}:${Date.now()}`
+// Each run of the plugin tags its own overlay, so two people showing targets on the same
+// page never remove each other's. (No user id is read: that would need an extra permission.)
+const SESSION = `s${Date.now().toString(36)}${Math.floor(Math.random() * 1e9).toString(36)}`
+/** Tags of this person's earlier runs on this computer, so an overlay left by a crash can be cleared. */
+const SESSIONS_KEY = 'touch-target-sessions-v1'
+let earlierSessions: string[] = []
 
 // ---------------------------------------------------------------------------
 // Platform: picked on a layer, followed by everything inside it
@@ -77,10 +79,12 @@ function hasTapReaction(node: SceneNode): boolean {
   })
 }
 
-/** A phone-sized frame sitting directly on the page: a screen, not a control. */
+const isScreenSized = (node: SceneNode) => node.width >= 320 && node.height >= 480
+
+/** A phone-sized layer sitting directly on the page: a screen, not a control. */
 function isScreen(node: SceneNode): boolean {
   const p = node.parent
-  return node.type === 'FRAME' && !!p && (p.type === 'PAGE' || p.type === 'SECTION') && node.width >= 320 && node.height >= 480
+  return !!p && (p.type === 'PAGE' || p.type === 'SECTION') && isScreenSized(node)
 }
 
 /** Components the designer marked for the whole file, by library key. */
@@ -109,17 +113,17 @@ async function componentOf(node: SceneNode): Promise<{ key: string; name: string
 }
 
 /**
- * True when a layer is part of a component's own build (so the component speaks for it),
- * false for layers the designer placed: on a screen, or dropped into a slot.
+ * The component a layer is part of the build of, if any. Layers the designer placed
+ * themselves (on a screen, or dropped into a slot) have none.
  */
-function isComponentPart(node: SceneNode): boolean {
+function ownerComponent(node: SceneNode): SceneNode | null {
   let p: BaseNode | null = node.parent
   while (p) {
-    if ((p.type as string) === 'SLOT') return false
-    if (p.type === 'INSTANCE' || p.type === 'COMPONENT') return true
+    if ((p.type as string) === 'SLOT') return null
+    if (p.type === 'INSTANCE' || p.type === 'COMPONENT') return p
     p = p.parent
   }
-  return false
+  return null
 }
 
 /** What the plugin decides about a layer on its own, before any choice made for that one layer. */
@@ -134,10 +138,16 @@ async function autoReason(node: SceneNode, anyComponentMarks: boolean): Promise<
     if (forComponent === 'yes') return 'component'
     if (forComponent === 'no') return null
   }
-  if (isComponent && hasStateLayer(node)) return 'state'
+  // A screen-sized component is a screen template, not a control: its state layers belong to the rows inside.
+  if (isComponent && !isScreenSized(node) && hasStateLayer(node)) return 'state'
   // A detached button or a hand-built row: a plain frame holding a state layer directly.
-  if (node.type === 'FRAME' && hasDirectStateLayer(node) && !isComponentPart(node)) return 'state'
-  if (hasTapReaction(node)) return 'prototype'
+  // Inside a control the component speaks for it; inside a screen template it stands on its own.
+  if (node.type === 'FRAME' && hasDirectStateLayer(node)) {
+    const owner = ownerComponent(node)
+    if (!owner || isScreenSized(owner)) return 'state'
+  }
+  // "Tap anywhere" on a whole screen is navigation, not a control.
+  if (hasTapReaction(node) && !isScreenSized(node)) return 'prototype'
   return null
 }
 
@@ -195,8 +205,9 @@ async function nodesByIds(ids: string[]): Promise<SceneNode[]> {
   return nodes
 }
 
+/** The frames the targets are shown for. */
 async function scopeRoots(): Promise<SceneNode[]> {
-  return pinnedIds ? nodesByIds(pinnedIds) : currentSelection()
+  return pinnedIds ? nodesByIds(pinnedIds) : []
 }
 
 /** What Add / Remove containers act on: the current selection, else the frame targets are shown for. */
@@ -213,27 +224,38 @@ function rectOf(node: SceneNode): Rect {
   return { x: b.x, y: b.y, w: b.width, h: b.height }
 }
 
-/**
- * Where a layer lives: the group it competes for space in (its main component, else its
- * top-level frame) and the screen that clips it, when that frame is at least phone sized.
- */
-function contextOf(node: SceneNode): { group: string; screen?: Rect } {
+/** Climbs from a layer to the page: its top-level layer and the nearest main component it is in. */
+function placeOf(node: SceneNode): { top: SceneNode; component: SceneNode | null } {
   let top: SceneNode = node
-  let component: string | null = node.type === 'COMPONENT' ? node.id : null
+  let component: SceneNode | null = node.type === 'COMPONENT' ? node : null
   let p: BaseNode | null = node.parent
   while (p && p.type !== 'PAGE' && p.type !== 'DOCUMENT') {
     if (p.type !== 'SECTION') {
       top = p as SceneNode
-      if (!component && p.type === 'COMPONENT') component = p.id
+      if (!component && p.type === 'COMPONENT') component = top
     }
     p = p.parent
   }
-  if (component) return { group: component }
+  return { top, component }
+}
+
+/** True when a main component should be judged on its own (a library component), not as part of a screen. */
+function standsAlone(component: SceneNode, top: SceneNode): boolean {
+  const isVariant = !!component.parent && component.parent.type === 'COMPONENT_SET'
+  return isVariant || component === top || !isScreenSized(top)
+}
+
+/**
+ * Where a layer lives: the group it competes for space in, and the screen that keeps its
+ * target in, when its top-level frame is at least phone sized.
+ */
+function contextOf(node: SceneNode): { group: string; screen?: Rect } {
+  const { top, component } = placeOf(node)
+  if (component && standsAlone(component, top)) return { group: component.id }
+  // A loose layer on the page or in a section competes with the loose layers beside it.
+  if (top === node) return { group: node.parent ? node.parent.id : node.id }
   let screen: Rect | undefined
-  if (top !== node && (top.type === 'FRAME' || top.type === 'INSTANCE') && top.absoluteBoundingBox) {
-    const r = rectOf(top)
-    if (r.w >= 320 && r.h >= 480) screen = r
-  }
+  if (top.type !== 'COMPONENT_SET' && top.absoluteBoundingBox && isScreenSized(top)) screen = rectOf(top)
   return { group: top.id, screen }
 }
 
@@ -247,16 +269,10 @@ interface Scan {
   outs: TargetOut[]
 }
 
-/** The area whose layers compete for space with a selected layer: its main component, else its top-level frame. */
+/** The area to look at for neighbours of a selected layer: its library component, else its top-level frame. */
 function contextRootOf(node: SceneNode): SceneNode {
-  let top: SceneNode = node
-  let p: BaseNode | null = node
-  while (p && p.type !== 'PAGE' && p.type !== 'DOCUMENT') {
-    if (p.type === 'COMPONENT') return p
-    if (p.type !== 'SECTION') top = p as SceneNode
-    p = p.parent
-  }
-  return top
+  const { top, component } = placeOf(node)
+  return component && standsAlone(component, top) ? component : top
 }
 
 function isWithin(node: BaseNode, ids: Set<string>): boolean {
@@ -341,7 +357,8 @@ function removeOverlay(): void {
 
 /** Removes overlays this person left behind in an earlier run (for example after a crash). */
 function removeLeftoverOverlays(): void {
-  figma.currentPage.findChildren((n) => n.getPluginData(KEY_OVERLAY).indexOf(`${USER}:`) === 0).forEach((n) => n.remove())
+  if (!earlierSessions.length) return
+  figma.currentPage.findChildren((n) => earlierSessions.indexOf(n.getPluginData(KEY_OVERLAY)) >= 0).forEach((n) => n.remove())
 }
 
 function drawOverlay(s: Scan): void {
@@ -561,6 +578,31 @@ function restore(node: SceneNode, saved: Saved, x: number, y: number): void {
   node.y = y
 }
 
+/** Makes containers already in place follow the platform their layer uses now. */
+function syncContainers(roots: readonly SceneNode[]): number {
+  let changed = 0
+  const visit = (n: SceneNode) => {
+    if (isWrapper(n) && n.children.length === 1 && !hasInstanceAncestor(n)) {
+      const min = minFor(n.children[0])
+      if (n.minWidth !== min || n.minHeight !== min) {
+        try {
+          n.minWidth = min
+          n.minHeight = min
+          changed++
+        } catch (e) {
+          // leave this one as it is
+        }
+      }
+    }
+    if ('children' in n) n.children.forEach(visit)
+  }
+  roots.forEach((r) => {
+    if (isWrapper(r.parent)) visit(r.parent)
+    else visit(r)
+  })
+  return changed
+}
+
 interface RemoveResult {
   removed: number
   kept: number
@@ -633,6 +675,7 @@ async function markSelection(value: 'yes' | 'no' | '', wholeComponent: boolean):
 
   if (wholeComponent) {
     // Remember the choice for the component itself, so every copy in this file follows it.
+    loadComponentMarks() // start from what is stored: a teammate may have added to it
     const names: string[] = []
     for (const n of sel) {
       const c = await componentOf(n)
@@ -670,6 +713,7 @@ type Verdict = 'tappable' | 'not tappable'
 
 /** What the panel needs to know about the selected layer. */
 async function selectedState() {
+  loadComponentMarks()
   const sel = currentSelection()
   const first = sel[0]
   // The Size picker works on the selection, or on the pinned frame when nothing is selected.
@@ -721,9 +765,11 @@ async function setPlatform(value: Platform | ''): Promise<string> {
     }
   }
   if (!done) return 'Figma did not allow a change on this layer.'
+  const resized = syncContainers(targets)
+  const tail = resized ? ` ${resized} container${resized === 1 ? '' : 's'} resized.` : ''
   const where = namesOf(targets)
-  if (!value) return `${where} now follows its parent: ${inheritedPlatform(targets[0]) === 'ios' ? 'iOS' : 'Android'}.`
-  return `${where} and the layers inside it now use ${value === 'ios' ? 'iOS' : 'Android'} targets (${SIZES[value]}).`
+  if (!value) return `${where} now follows its parent: ${inheritedPlatform(targets[0]) === 'ios' ? 'iOS' : 'Android'}.${tail}`
+  return `${where} and the layers inside it now use ${value === 'ios' ? 'iOS' : 'Android'} targets (${SIZES[value]}).${tail}`
 }
 
 /** `message` undefined keeps whatever the panel is showing; a string replaces it. */
@@ -747,9 +793,15 @@ async function refresh(message?: string): Promise<Scan | null> {
       if (print !== lastDrawn || !overlayRef || overlayRef.removed) {
         drawOverlay(s)
         lastDrawn = print
-      } else if (overlayRef.parent && overlayRef.parent.children[overlayRef.parent.children.length - 1] !== overlayRef) {
-        // Something was brought in front of the targets: lift them back on top.
-        overlayRef.parent.appendChild(overlayRef)
+      } else {
+        const ref = overlayRef
+        // Undo can bring back an older copy of the targets: keep only the current one.
+        figma.currentPage.findChildren((n) => n !== ref && n.getPluginData(KEY_OVERLAY) === SESSION).forEach((n) => n.remove())
+        // If part of the design was brought in front of the targets, lift them back on top.
+        // Another person's targets may sit above ours: lifting past those would never end.
+        const siblings = ref.parent ? ref.parent.children : []
+        const above = siblings.slice(siblings.indexOf(ref) + 1)
+        if (ref.parent && above.some((n) => !n.getPluginData(KEY_OVERLAY))) ref.parent.appendChild(ref)
       }
     }
   }
@@ -766,6 +818,13 @@ async function refresh(message?: string): Promise<Scan | null> {
 async function handle(msg: { type: string; [k: string]: unknown }): Promise<void> {
   switch (msg.type) {
     case 'tt:init': {
+      try {
+        const stored = await figma.clientStorage.getAsync(SESSIONS_KEY)
+        earlierSessions = Array.isArray(stored) ? stored.filter((x) => typeof x === 'string' && x !== SESSION) : []
+        await figma.clientStorage.setAsync(SESSIONS_KEY, earlierSessions.concat(SESSION).slice(-8))
+      } catch (e) {
+        earlierSessions = []
+      }
       removeLeftoverOverlays()
       await refresh('')
       break
@@ -823,9 +882,11 @@ async function handle(msg: { type: string; [k: string]: unknown }): Promise<void
         break
       }
       loadComponentMarks()
+      const resized = syncContainers(roots)
       const r = applyContainers(await collect(roots), roots)
       figma.commitUndo()
       const parts = [`${r.wrapped} container${r.wrapped === 1 ? '' : 's'} added in ${namesOf(roots)}.`]
+      if (resized) parts.push(`${resized} resized.`)
       if (r.insideInstance) parts.push(`${r.insideInstance} skipped: inside a component.`)
       if (r.notPossible) parts.push(`${r.notPossible} skipped: rotated, in a grid, or part of a main component.`)
       if (r.failed) parts.push(`${r.failed} could not be wrapped and were put back.`)
@@ -870,9 +931,18 @@ function enqueue(msg: { type: string; [k: string]: unknown }): void {
   })
 }
 
-figma.showUI(__html__, { width: 280, height: 300, themeColors: true })
+const PANEL_WIDTH = 280
+figma.showUI(__html__, { width: PANEL_WIDTH, height: 270, themeColors: true })
 
-figma.ui.onmessage = (msg: { type: string; [k: string]: unknown }) => enqueue(msg)
+figma.ui.onmessage = (msg: { type: string; [k: string]: unknown }) => {
+  // The panel reports its own height so a message is never cut off.
+  if (msg.type === 'tt:resize') {
+    const h = Number(msg.height)
+    if (h > 0) figma.ui.resize(PANEL_WIDTH, Math.min(Math.max(Math.ceil(h), 120), 600))
+    return
+  }
+  enqueue(msg)
+}
 
 let selectionTimer: number | undefined
 figma.on('selectionchange', () => {
@@ -905,6 +975,7 @@ figma.on('currentpagechange', () => {
   pinnedIds = null
   lastDrawn = ''
   removeOverlay()
+  removeLeftoverOverlays()
   watchCurrentPage()
   enqueue({ type: 'tt:selection' })
 })

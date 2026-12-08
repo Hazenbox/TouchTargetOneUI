@@ -11,13 +11,19 @@ A Figma plugin that shows and checks touch targets, built as one accordion secti
 
 ## How it finds tappable layers
 
-A component is tappable when it has its own layer called "State layer" (any spelling). Layers inside nested components and slots are checked on their own, so a card is not tappable just because it holds a button. A plain frame with a state layer directly inside it (a detached button) and a frame with a prototype tap also count. Your own choice in "This layer" or "This component" always wins.
+A component is tappable when it has its own layer called "State layer" (any spelling). Layers inside nested components and slots are checked on their own, so a card is not tappable just because it holds a button. A plain frame with a state layer directly inside it (a detached button) and any layer with a prototype tap also count. A screen-sized layer is treated as a screen, not a control. Your own choice in "This layer" or "This component" always wins.
 
-Where two targets would collide, each one shifts away from its neighbour and still contains its own layer, so two small icons side by side can both get a full target.
+Where two targets in the same frame would collide, each one shifts away from its neighbour and still contains its own layer, so two small icons side by side can both get a full target.
 
 ## Status
 
-Type-checks against Figma's plugin typings. Unit tests cover the geometry (including 2,000 random layouts) and the state-layer detection. Two independent code reviews were run and their findings fixed. The panel has been checked in a browser. The plugin runs in Figma; the latest changes have not been checked there yet.
+The plugin runs in Figma. Checks outside Figma:
+
+- `npm run typecheck`: against Figma's official plugin typings.
+- `npm run test`: unit tests for the geometry (including 2,000 random layouts), state-layer detection and platform inheritance.
+- `npm run smoke`: drives the built plugin through a mock of Figma: show and hide, pinning, sizes, layer and component switches, live redraw, undo leftovers, two people on one page, containers, deleted frames.
+
+The mock has no layout engine, so positions inside auto layout are only checked in Figma itself.
 
 ## Try it
 
@@ -27,7 +33,7 @@ Type-checks against Figma's plugin typings. Unit tests cover the geometry (inclu
 
 ## Adding it to another plugin
 
-`ui.html` holds one `<section class="tt">` with its own scoped styles and script. Every message between the panel and the plugin code starts with `tt:`, so a host plugin can route them to `handle()` in `src/code.ts` without clashing with its own messages.
+`ui.html` holds one `<section class="tt">` with its styles under `.tt` and its script in one function. Every message between the panel and the plugin code starts with `tt:`, so a host plugin can tell them apart from its own. `src/code.ts` still opens its own window and sets up its own listeners, so the host needs to take over those two parts.
 
 ## Develop
 
@@ -35,7 +41,8 @@ Type-checks against Figma's plugin typings. Unit tests cover the geometry (inclu
 npm install
 npm run typecheck
 npm run test
+npm run smoke
 npm run build
 ```
 
-`src/core.ts` holds the pure logic, `src/code.ts` the Figma side, `ui.html` the panel. `code.js` is the built file Figma loads.
+`src/core.ts` holds the pure logic, `src/code.ts` the Figma side, `ui.html` the panel, `test/` the Figma mock and smoke test. `code.js` is the built file Figma loads.

@@ -5,7 +5,7 @@
 <style>
   /* Styled to sit inside the Jio OneUI plugin as one more accordion section.
      Everything is scoped under .tt so it can be pasted into that plugin's page. */
-  * { box-sizing: border-box; }
+  .tt, .tt * { box-sizing: border-box; }
   body { margin: 0; background: var(--figma-color-bg, #2c2c2c); }
   .tt {
     --tt-text: var(--figma-color-text, #fff);
@@ -164,6 +164,10 @@
   $('ttComponent').onchange = () => act('mark', { value: $('ttComponent').value, component: true })
   $('ttApply').onclick = () => act('apply')
   $('ttRemove').onclick = () => act('remove')
+  // Tell the plugin how tall the section is, so the window fits it and a message is never cut off.
+  if (window.ResizeObserver) {
+    new ResizeObserver(() => post('resize', { height: $('tt').getBoundingClientRect().height })).observe($('tt'))
+  }
   post('init')
 })()
 </script>

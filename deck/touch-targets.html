@@ -1,0 +1,910 @@
+<title>Touch targets without wrappers</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one slide at a time; copy column on the left, live demo stage on the right; nav bar at the bottom. */
+:root {
+  --bg: #F4F5F7;
+  --panel: #FBFBFC;
+  --stage: #ECEEF2;
+  --ink: #15181F;
+  --muted: #5A6273;
+  --line: #D9DDE4;
+  --accent: #C81E6F;      /* redline / measurement */
+  --on-accent: #FFFFFF;
+  --ok: #17845A;
+  --warn: #B86E00;
+  --bad: #CC3324;
+  --coral: #D2572B;       /* component bounds */
+  --select: #1F7AE0;
+  /* the mock app keeps one light look in both themes */
+  --app-bg: #FFFFFF;
+  --app-ink: #16191F;
+  --app-muted: #677084;
+  --app-line: #E5E8EE;
+  --app-chip: #F0F2F6;
+  --app-brand: #2350D0;
+  --font: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Arial, sans-serif;
+  --mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #101216; --panel: #171A20; --stage: #1C2028; --ink: #E9EBEF; --muted: #9BA3B3; --line: #2B303A;
+    --accent: #FF5CA6; --on-accent: #1A0610; --ok: #36C483; --warn: #F2A43A; --bad: #FF6A5C; --coral: #FF8A5C; --select: #4EA2FF;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #101216; --panel: #171A20; --stage: #1C2028; --ink: #E9EBEF; --muted: #9BA3B3; --line: #2B303A;
+  --accent: #FF5CA6; --on-accent: #1A0610; --ok: #36C483; --warn: #F2A43A; --bad: #FF6A5C; --coral: #FF8A5C; --select: #4EA2FF;
+  color-scheme: dark;
+}
+html, body { height: 100%; }
+body { background: var(--bg); color: var(--ink); font-family: var(--font); font-size: 16px; line-height: 1.5; }
+* { box-sizing: border-box; }
+button { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--select); outline-offset: 2px; }
+
+.deck { height: 100%; display: grid; grid-template-rows: 1fr auto; max-width: 1440px; margin: 0 auto;
+  padding-left: max(24px, env(safe-area-inset-left, 0px)); padding-right: max(24px, env(safe-area-inset-right, 0px)); }
+.slides { min-height: 0; display: grid; }
+.slide { grid-area: 1 / 1; min-height: 0; display: grid; grid-template-columns: minmax(280px, 400px) minmax(0, 1fr); gap: 48px; padding-block: 40px 20px; }
+.copy { display: flex; flex-direction: column; gap: 20px; align-self: center; min-width: 0; }
+.eyebrow { font-family: var(--mono); font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: var(--accent); }
+h1, h2 { margin: 0; font-weight: 600; letter-spacing: -0.02em; line-height: 1.1; text-wrap: balance; }
+h1 { font-size: clamp(40px, 5.4vw, 72px); }
+h2 { font-size: clamp(28px, 3vw, 40px); }
+p { margin: 0; }
+.lead { font-size: 18px; color: var(--muted); max-width: 42ch; }
+.try { display: flex; gap: 10px; align-items: baseline; font-size: 15px; color: var(--muted); }
+.try b { font-family: var(--mono); font-weight: 500; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--ink);
+  border: 1px solid var(--line); border-radius: 4px; padding: 1px 6px; flex: none; }
+.controls { display: flex; flex-direction: column; gap: 14px; }
+.ctl { display: flex; flex-direction: column; gap: 6px; }
+.ctl label, .ctl .lbl { font-size: 13px; color: var(--muted); display: flex; justify-content: space-between; }
+.ctl output { font-family: var(--mono); color: var(--ink); }
+input[type="range"] { width: 100%; accent-color: var(--accent); }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; padding: 3px; background: var(--panel); gap: 2px; flex-wrap: wrap; }
+.seg button { border: 0; background: none; padding: 7px 12px; border-radius: 6px; font-size: 14px; cursor: pointer; color: var(--muted); }
+.seg button[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
+.btn { border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 9px 14px; font-size: 14px; cursor: pointer; }
+.btn[aria-pressed="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.check { display: inline-flex; gap: 8px; align-items: center; font-size: 14px; cursor: pointer; }
+.check input { accent-color: var(--accent); width: 16px; height: 16px; }
+.readout { font-size: 16px; line-height: 1.45; padding: 14px 16px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); min-height: 3.6em; }
+.readout .tag { font-family: var(--mono); font-size: 12px; padding: 2px 7px; border-radius: 4px; margin-right: 6px; color: var(--bg); }
+.tag.ok { background: var(--ok); } .tag.warn { background: var(--warn); } .tag.bad { background: var(--bad); }
+.num { font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.stage { position: relative; min-height: 0; min-width: 0; border-radius: 16px; background: var(--stage); border: 1px solid var(--line); overflow: hidden; }
+.fit { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); transform-origin: center; }
+.stage-note { position: absolute; left: 16px; bottom: 12px; font-family: var(--mono); font-size: 12px; color: var(--muted); pointer-events: none; }
+
+.bar { display: flex; align-items: center; gap: 12px; padding-block: 12px 16px; border-top: 1px solid var(--line); }
+.bar .pos { font-family: var(--mono); font-size: 13px; color: var(--muted); min-width: 4.5em; }
+.dots { display: flex; gap: 6px; flex: 1; flex-wrap: wrap; }
+.dots button { width: 28px; height: 28px; border: 0; background: none; padding: 0; cursor: pointer; display: grid; place-items: center; }
+.dots button span { width: 18px; height: 4px; border-radius: 2px; background: var(--line); }
+.dots button[aria-current="true"] span { background: var(--ink); }
+.nav { width: 44px; height: 44px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); cursor: pointer; display: grid; place-items: center; }
+.nav:disabled { opacity: .35; cursor: default; }
+.nav svg { width: 20px; height: 20px; }
+
+.ic { width: 100%; height: 100%; display: block; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+/* cover */
+.cover { grid-template-columns: 1fr; align-content: center; }
+.cover .copy { gap: 28px; max-width: 900px; }
+.agenda { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: 12px; }
+.agenda div { border-top: 1px solid var(--line); padding-top: 12px; font-size: 16px; color: var(--muted); }
+.agenda b { display: block; color: var(--ink); font-weight: 500; font-size: 17px; margin-bottom: 2px; }
+.hint { font-size: 14px; color: var(--muted); }
+kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--line); border-radius: 4px; padding: 1px 6px; background: var(--panel); }
+
+/* shared mock pieces (logical px, scaled by .fit) */
+.mk { font-family: var(--font); color: var(--app-ink); }
+.redline { position: absolute; height: 0; border-top: 1px solid var(--accent); pointer-events: none; }
+.redline::before, .redline::after { content: ""; position: absolute; top: -4px; width: 0; height: 7px; border-left: 1px solid var(--accent); }
+.redline::before { left: 0; } .redline::after { right: 0; }
+.redline span, .mlabel { position: absolute; left: 50%; bottom: 3px; transform: translateX(-50%); font-family: var(--mono); font-size: 9px; line-height: 1; padding: 2px 3px; border-radius: 2px; background: var(--accent); color: var(--on-accent); white-space: nowrap; }
+.guide { position: absolute; top: 0; bottom: 0; width: 0; border-left: 1px dashed var(--accent); opacity: .7; pointer-events: none; }
+
+/* slide 2 */
+.d2 { width: 200px; height: 200px; position: relative; background: var(--app-bg); border-radius: 12px; box-shadow: 0 0 0 1px var(--app-line); }
+.d2 .area { position: absolute; left: 78px; top: 78px; width: 44px; height: 44px; border: 1px dashed var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent); border-radius: 4px; transition: opacity .15s; }
+.d2.hide-area .area { opacity: 0; }
+.d2 .state { position: absolute; left: 78px; top: 78px; width: 44px; height: 44px; border-radius: 50%; background: var(--app-ink); opacity: 0; transition: opacity .25s; }
+.d2 .state.on { opacity: .12; transition: none; }
+.d2 .icon { position: absolute; left: 92px; top: 92px; width: 16px; height: 16px; color: var(--app-ink); }
+.d2 .tap { position: absolute; width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%; pointer-events: none; }
+.d2 .lab { position: absolute; font-family: var(--mono); font-size: 7px; color: var(--app-muted); }
+.stage.clickable { cursor: crosshair; }
+
+/* slide 3 */
+.sheet { width: 360px; position: relative; background: var(--app-bg); box-shadow: 0 0 0 1px var(--app-line); border-radius: 16px; padding: 8px 16px 20px; }
+.grab { width: 32px; height: 4px; border-radius: 2px; background: var(--app-line); margin: 0 auto 12px; }
+.sh-head { display: flex; align-items: center; justify-content: space-between; }
+.sh-title { font-size: 17px; font-weight: 600; line-height: 24px; }
+.sh-sub { font-size: 13px; color: var(--app-muted); margin: 4px 0 8px; }
+.sh-row { display: flex; align-items: center; gap: 12px; min-height: 48px; border-top: 1px solid var(--app-line); }
+.sh-row .r-ic { width: 20px; height: 20px; color: var(--app-muted); flex: none; }
+.sh-row .r-t { flex: 1; font-size: 15px; }
+.ibtn { border: 0; background: none; padding: 0; position: relative; display: grid; place-items: center; color: var(--app-ink); flex: none; }
+.ibtn svg { width: 16px; height: 16px; }
+.baked .ibtn { width: 44px; height: 44px; background: color-mix(in srgb, var(--coral) 12%, transparent); box-shadow: inset 0 0 0 1px var(--coral); border-radius: 4px; }
+.overflow .ibtn { width: 16px; height: 16px; }
+.overflow .ibtn::after { content: ""; position: absolute; inset: -14px; border: 1px dashed var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent); border-radius: 4px; }
+.legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 13px; color: var(--muted); }
+.legend span { display: inline-flex; gap: 6px; align-items: center; }
+.sw { width: 14px; height: 14px; border-radius: 3px; display: inline-block; }
+.sw.coral { box-shadow: inset 0 0 0 1px var(--coral); background: color-mix(in srgb, var(--coral) 15%, transparent); }
+.sw.okd { border: 1px dashed var(--ok); background: color-mix(in srgb, var(--ok) 15%, transparent); }
+.sw.red { border-left: 2px dashed var(--accent); width: 8px; border-radius: 0; }
+
+/* slide 4 */
+.stage.ui { display: grid; grid-template-columns: minmax(0, 1fr) 250px; grid-template-rows: auto minmax(0, 1fr); background: var(--panel); }
+.stage.ui .canvas { grid-column: 1; grid-row: 1 / 3; }
+.stage.ui .layers { grid-column: 2; grid-row: 1; border-left: 1px solid var(--line); }
+.stage.ui .insp { grid-column: 2; grid-row: 2; border-left: 1px solid var(--line); border-top: 1px solid var(--line); }
+.pane { min-width: 0; padding: 14px; font-size: 13px; display: flex; flex-direction: column; gap: 6px; }
+.pane h3 { margin: 0 0 6px; font-size: 12px; font-weight: 500; color: var(--muted); font-family: var(--mono); letter-spacing: .06em; text-transform: uppercase; }
+.layer { display: flex; align-items: center; gap: 8px; border: 0; background: none; text-align: left; padding: 6px 8px; border-radius: 6px; cursor: pointer; font-size: 13px; width: 100%; }
+.layer .k { width: 14px; height: 14px; color: var(--muted); flex: none; }
+.layer .nm { flex: 1; min-width: 0; }
+.layer.hidden-layer .nm { color: var(--muted); }
+.layer[aria-pressed="true"] { background: color-mix(in srgb, var(--select) 16%, transparent); }
+.eye { width: 26px; height: 26px; border: 0; background: none; padding: 5px; cursor: pointer; color: var(--muted); border-radius: 4px; flex: none; }
+.eye:hover { background: var(--stage); }
+.layer-row { display: flex; align-items: center; }
+.canvas { position: relative; background: var(--stage); padding: 0; }
+.canvas .cap { position: absolute; left: 12px; top: 10px; font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.mini { width: 220px; position: relative; background: var(--app-bg); border: 1px solid var(--app-line); border-radius: 12px; padding: 14px 16px; }
+.mini .sh-head .ibtn { width: 16px; height: 16px; }
+.mini .tap-rect { position: absolute; left: -14px; top: -14px; width: 44px; height: 44px; background: color-mix(in srgb, var(--coral) 18%, transparent); box-shadow: inset 0 0 0 1px var(--coral); display: none; }
+.mini.show-tap .tap-rect { display: block; }
+.mini [data-sel] { outline: 1px solid transparent; }
+.mini .sel { outline: 1px solid var(--select); outline-offset: 0; }
+.insp dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; }
+.insp dt { color: var(--muted); } .insp dd { margin: 0; font-family: var(--mono); }
+.insp pre { margin: 6px 0 0; padding: 10px; border-radius: 8px; background: var(--stage); font-family: var(--mono); font-size: 12px; line-height: 1.5; white-space: pre-wrap; }
+.insp .note { margin-top: 8px; font-size: 13px; line-height: 1.45; }
+
+/* slide 5 */
+.d5 { padding: 48px; position: relative; }
+.card5 { width: 260px; position: relative; background: var(--app-bg); box-shadow: 0 0 0 1px var(--app-line); border-radius: 12px; }
+.card5 .row { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.card5 .t { font-size: 15px; font-weight: 600; line-height: 20px; }
+.card5 .s { font-size: 13px; color: var(--app-muted); margin-top: 4px; }
+.card5 .ib { position: relative; flex: none; color: var(--app-ink); }
+.card5 .ib svg { width: 100%; height: 100%; }
+.card5 .ta { position: absolute; border: 1px dashed var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent); border-radius: 4px; pointer-events: none; }
+.card5 .ta.out { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 16%, transparent); }
+
+/* slide 6 */
+.d6 { padding: 40px 48px; }
+.tb { display: flex; align-items: center; background: var(--app-bg); box-shadow: 0 0 0 1px var(--app-line); border-radius: 12px; padding: 14px 40px; position: relative; color: var(--app-ink); }
+.tb .ib { position: relative; flex: none; }
+.tb .ib svg { width: 100%; height: 100%; }
+.tb .ta { position: absolute; border: 1px dashed var(--ok); background: color-mix(in srgb, var(--ok) 10%, transparent); border-radius: 4px; pointer-events: none; }
+.tb .ov { position: absolute; background: repeating-linear-gradient(45deg, color-mix(in srgb, var(--bad) 55%, transparent) 0 2px, transparent 2px 5px); border: 1px solid var(--bad); pointer-events: none; }
+
+/* slide 7 */
+.screen { width: 360px; height: 680px; position: relative; background: var(--app-bg); box-shadow: 0 0 0 1px var(--app-line); border-radius: 28px; overflow: hidden; display: flex; flex-direction: column; font-size: 14px; }
+.sb { height: 28px; flex: none; display: flex; justify-content: space-between; align-items: center; padding: 0 24px; font-size: 12px; font-weight: 600; }
+.ab { height: 56px; flex: none; display: flex; align-items: center; padding: 0 16px; gap: 16px; }
+.ab .ttl { flex: 1; font-size: 20px; font-weight: 600; }
+.ab .acts { display: flex; gap: 8px; }
+.screen.fixed .ab .acts { gap: 20px; }
+.ib24 { width: 24px; height: 24px; color: var(--app-ink); flex: none; }
+.chips { display: flex; gap: 8px; padding: 8px 16px; flex: none; }
+.chip { height: 32px; padding: 0 14px; border-radius: 16px; background: var(--app-chip); display: flex; align-items: center; font-size: 13px; font-weight: 500; }
+.chip.on { background: var(--app-ink); color: var(--app-bg); }
+.orow { height: 72px; display: flex; align-items: center; gap: 12px; padding: 0 16px; border-bottom: 1px solid var(--app-line); flex: none; }
+.thumb { width: 40px; height: 40px; border-radius: 8px; background: var(--app-chip); flex: none; display: grid; place-items: center; color: var(--app-muted); }
+.thumb svg { width: 20px; height: 20px; }
+.orow .tx { flex: 1; min-width: 0; }
+.orow .a { font-weight: 600; font-size: 15px; }
+.orow .b { font-size: 13px; color: var(--app-muted); }
+.ib16 { width: 16px; height: 16px; flex: none; color: var(--app-ink); }
+.rate { margin: 16px; padding: 14px 16px; border-radius: 12px; background: var(--app-chip); flex: none; }
+.rate .q { font-size: 14px; font-weight: 500; margin-bottom: 10px; }
+.stars { display: flex; gap: 2px; }
+.stars span { width: 20px; height: 20px; color: #C98A00; }
+.screen.fixed .stars { gap: 20px; }
+.screen.fixed .stars span { width: 24px; height: 24px; }
+.links { display: flex; gap: 16px; padding: 0 16px; font-size: 12px; color: var(--app-muted); flex: none; }
+.links span { text-decoration: underline; }
+.spacer { flex: 1; }
+.tabs { height: 64px; flex: none; display: flex; border-top: 1px solid var(--app-line); }
+.tabs div { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 11px; color: var(--app-muted); }
+.tabs div.on { color: var(--app-brand); }
+.tabs svg { width: 22px; height: 22px; }
+.ovl { position: absolute; inset: 0; pointer-events: none; }
+.tgt { position: absolute; border: 1.5px solid; border-radius: 3px; }
+.tgt.ok { border-color: var(--ok); background: color-mix(in srgb, var(--ok) 16%, transparent); }
+.tgt.warn { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 22%, transparent); }
+.tgt.bad { border-color: var(--bad); background: color-mix(in srgb, var(--bad) 24%, transparent); }
+.counts { display: grid; gap: 8px; font-size: 15px; }
+.counts div { display: flex; align-items: center; gap: 10px; }
+.counts .sw { width: 16px; height: 16px; border: 1.5px solid; }
+.counts .n { font-family: var(--mono); min-width: 2ch; text-align: right; }
+.sw.ok { border-color: var(--ok); background: color-mix(in srgb, var(--ok) 16%, transparent); }
+.sw.warn { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 22%, transparent); }
+.sw.bad { border-color: var(--bad); background: color-mix(in srgb, var(--bad) 24%, transparent); }
+.btnrow { display: flex; gap: 8px; flex-wrap: wrap; }
+
+/* slide 8 */
+.stage.code { display: flex; flex-direction: column; background: var(--panel); }
+.tabsbar { display: flex; gap: 2px; padding: 10px 12px 0; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.tabsbar button { border: 0; background: none; padding: 10px 14px; font-size: 14px; cursor: pointer; color: var(--muted); border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.tabsbar button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); }
+.codebox { flex: 1; overflow: auto; padding: 24px 28px; }
+.codebox pre { margin: 0; font-family: var(--mono); font-size: 15px; line-height: 1.65; white-space: pre; }
+.codebox .cm { color: var(--accent); }
+.codefoot { padding: 14px 28px; border-top: 1px solid var(--line); font-size: 14px; color: var(--muted); }
+
+/* slide 9 */
+.final { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-content: center; }
+.final .col { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+.own { display: grid; gap: 0; }
+.own div { padding: 14px 0; border-top: 1px solid var(--line); display: grid; grid-template-columns: 150px 1fr; gap: 16px; }
+.own b { font-weight: 600; }
+.own p { color: var(--muted); }
+.rules { margin: 0; padding: 0; list-style: none; display: grid; gap: 0; }
+.rules li { padding: 12px 0; border-top: 1px solid var(--line); display: grid; grid-template-columns: 1fr auto; gap: 16px; align-items: baseline; }
+.rules .v { font-family: var(--mono); color: var(--accent); white-space: nowrap; }
+.tiers { display: flex; gap: 8px; flex-wrap: wrap; font-size: 14px; }
+.tiers span { display: inline-flex; gap: 8px; align-items: center; padding: 6px 10px; border-radius: 6px; background: var(--panel); border: 1px solid var(--line); }
+.foot { font-size: 13px; color: var(--muted); }
+.tiers .sw { border: 1.5px solid; }
+
+@media (max-width: 900px) {
+  .deck { padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+  .slide { grid-template-columns: minmax(0, 1fr); gap: 24px; overflow: auto; padding-block: 24px 16px; align-content: start; }
+  .copy { align-self: start; }
+  .stage { height: 440px; flex: none; }
+  .stage.ui { height: auto; grid-template-columns: minmax(0, 1fr); grid-template-rows: none; }
+  .stage.ui .canvas { height: 220px; }
+  .stage.ui .canvas, .stage.ui .layers, .stage.ui .insp { grid-column: 1; grid-row: auto; border-left: 0; }
+  .stage.ui .layers { border-top: 1px solid var(--line); }
+  .stage.code { height: auto; }
+  .agenda { grid-template-columns: minmax(0, 1fr); }
+  .final { grid-template-columns: minmax(0, 1fr); }
+  .own div { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+}
+@media (max-width: 560px) { .dots { display: none; } .bar .pos { flex: 1; } }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.8" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.8" fill="currentColor" stroke="none"/><circle cx="12" cy="19" r="1.8" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><circle cx="12" cy="7.6" r="1.2" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.3 5.9.9-4.25 4.1 1 5.8L12 16.9l-5.25 2.7 1-5.8L3.5 9.7l5.9-.9z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/></symbol>
+  <symbol id="i-box" viewBox="0 0 24 24"><path d="M4 8l8-4 8 4v8l-8 4-8-4z"/><path d="M4 8l8 4 8-4M12 12v8"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 20c1.5-4 4.5-6 8-6s6.5 2 8 6"/></symbol>
+  <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></symbol>
+  <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 4v11M8 8l4-4 4 4M5 14v5h14v-5"/></symbol>
+  <symbol id="i-bookmark" viewBox="0 0 24 24"><path d="M7 4h10v16l-5-4-5 4z"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M3 3l18 18"/><path d="M10.6 6.1A10 10 0 0 1 12 6c6.5 0 10 6 10 6a17 17 0 0 1-3 3.6M6.5 7.6A17 17 0 0 0 2 12s3.5 6 10 6a10 10 0 0 0 4.4-1"/></symbol>
+  <symbol id="i-frame" viewBox="0 0 24 24"><path d="M8 3v18M16 3v18M3 8h18M3 16h18"/></symbol>
+  <symbol id="i-comp" viewBox="0 0 24 24"><path d="M12 3l9 9-9 9-9-9z"/></symbol>
+  <symbol id="i-rect" viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="12" rx="1"/></symbol>
+  <symbol id="i-text" viewBox="0 0 24 24"><path d="M5 6V4h14v2M12 4v16M9 20h6"/></symbol>
+  <symbol id="i-vector" viewBox="0 0 24 24"><path d="M5 19L19 5"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="5" r="2"/></symbol>
+</svg>
+
+<main class="deck">
+<div class="slides">
+
+<!-- 1 -->
+<section class="slide cover" data-title="Touch targets">
+  <div class="copy">
+    <div class="eyebrow">Design system · Touch targets</div>
+    <h1>Size the tap area, not the component.</h1>
+    <p class="lead">Why touch targets don’t belong in component size, how the tap area should work, and a plugin that shows every target on a screen.</p>
+    <div class="agenda">
+      <div><b>The problem</b>Baked-in targets break alignment and hide from handoff.</div>
+      <div><b>The fix</b>The tap area overflows the visible box. Spacing keeps it clear.</div>
+      <div><b>The tool</b>Show targets in Figma. Fix what fails before handoff.</div>
+    </div>
+    <p class="hint">Move with <kbd>←</kbd> <kbd>→</kbd> or the buttons below. Every demo is live.</p>
+  </div>
+</section>
+
+<!-- 2 -->
+<section class="slide" data-title="Two sizes" hidden>
+  <div class="copy">
+    <div class="eyebrow">Basics</div>
+    <h2>One button, two sizes.</h2>
+    <p class="lead">The icon is what people see. The tap area is what responds to a finger. They don’t have to match.</p>
+    <div class="legend"><span><i class="sw okd"></i>Tap area 44 × 44</span><span>Icon 16 × 16</span></div>
+    <label class="check"><input type="checkbox" id="s2-show" checked> Show tap area</label>
+    <p class="try"><b>Try</b>Click on, near and away from the ×.</p>
+    <div class="readout" id="s2-out" aria-live="polite">Click anywhere in the demo.</div>
+  </div>
+  <div class="stage clickable" id="s2-stage">
+    <div class="fit" data-fit data-max="3">
+      <div class="d2 mk" id="d2">
+        <div class="area"></div>
+        <div class="state" id="s2-state"></div>
+        <div class="icon"><svg class="ic"><use href="#i-x"/></svg></div>
+        <div class="lab" style="left:78px;top:68px">44</div>
+        <div class="lab" style="left:93px;top:126px">16</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 3 -->
+<section class="slide" data-title="Alignment" hidden>
+  <div class="copy">
+    <div class="eyebrow">Problem 1</div>
+    <h2>Baked into the component, the target breaks alignment.</h2>
+    <p class="lead">A 44 × 44 close button puts its 16px icon 14px inside its own box. It can no longer sit on the content edge.</p>
+    <div class="seg" role="group" aria-label="Where the target lives">
+      <button type="button" data-s3="baked" aria-pressed="true">44 in the component</button>
+      <button type="button" data-s3="overflow" aria-pressed="false">44 as tap area</button>
+    </div>
+    <div class="legend"><span><i class="sw coral"></i>Component bounds</span><span><i class="sw okd"></i>Tap area</span><span><i class="sw red"></i>16px content edge</span></div>
+    <div class="readout" id="s3-out" aria-live="polite"></div>
+  </div>
+  <div class="stage">
+    <div class="fit" data-fit data-max="2">
+      <div class="sheet mk baked" id="sheet">
+        <div class="grab"></div>
+        <div class="sh-head"><div class="sh-title">Share order</div><button class="ibtn" id="s3-close" tabindex="-1" aria-label="Close"><svg class="ic"><use href="#i-x"/></svg></button></div>
+        <p class="sh-sub">Anyone with the link can see the order status.</p>
+        <div class="sh-row"><span class="r-ic"><svg class="ic"><use href="#i-link"/></svg></span><span class="r-t">Copy link</span><button class="ibtn" tabindex="-1" aria-label="About"><svg class="ic"><use href="#i-info"/></svg></button></div>
+        <div class="sh-row"><span class="r-ic"><svg class="ic"><use href="#i-copy"/></svg></span><span class="r-t">Copy order number</span><button class="ibtn" tabindex="-1" aria-label="About"><svg class="ic"><use href="#i-info"/></svg></button></div>
+        <div class="guide" style="left:16px"></div>
+        <div class="guide" style="left:344px"></div>
+        <div class="redline" id="s3-m"><span></span></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 4 -->
+<section class="slide" data-title="Handoff" hidden>
+  <div class="copy">
+    <div class="eyebrow">Problem 2</div>
+    <h2>A hidden tap-area layer doesn’t reach code.</h2>
+    <p class="lead">An absolute layer sits outside the component’s bounds. The size and the code still say 16 × 16, and across a full screen nobody can see which targets fail.</p>
+    <p class="try"><b>Try</b>Select each layer. Turn the tap area’s eye on and off.</p>
+  </div>
+  <div class="stage ui">
+    <div class="pane canvas">
+      <span class="cap">Canvas</span>
+      <div class="fit" data-fit data-max="2">
+        <div class="mini mk" id="mini" data-sel="header">
+          <div class="sh-head">
+            <div class="sh-title" data-sel="title">Share order</div>
+            <div class="ibtn" data-sel="close" style="position:relative">
+              <div class="tap-rect" data-sel="tap"></div>
+              <svg class="ic" data-sel="icon" style="position:relative"><use href="#i-x"/></svg>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="pane layers">
+      <h3>Layers</h3>
+      <div id="s4-layers">
+        <div class="layer-row"><button class="layer" data-l="header" aria-pressed="false"><svg class="ic k"><use href="#i-frame"/></svg><span class="nm">Sheet header</span></button></div>
+        <div class="layer-row" style="padding-left:14px"><button class="layer" data-l="title" aria-pressed="false"><svg class="ic k"><use href="#i-text"/></svg><span class="nm">Title</span></button></div>
+        <div class="layer-row" style="padding-left:14px"><button class="layer" data-l="close" aria-pressed="true"><svg class="ic k"><use href="#i-comp"/></svg><span class="nm">Close button</span></button></div>
+        <div class="layer-row" style="padding-left:28px"><button class="layer hidden-layer" data-l="tap" aria-pressed="false"><svg class="ic k"><use href="#i-rect"/></svg><span class="nm">Tap area</span></button><button class="eye" id="s4-eye" aria-label="Show tap area layer" aria-pressed="false"><svg class="ic"><use href="#i-eye-off"/></svg></button></div>
+        <div class="layer-row" style="padding-left:28px"><button class="layer" data-l="icon" aria-pressed="false"><svg class="ic k"><use href="#i-vector"/></svg><span class="nm">Icon / close</span></button></div>
+      </div>
+    </div>
+    <div class="pane insp" aria-live="polite">
+      <h3>Inspect</h3>
+      <dl><dt>Layer</dt><dd id="s4-name"></dd><dt>Type</dt><dd id="s4-kind"></dd><dt>Size</dt><dd id="s4-size"></dd></dl>
+      <pre id="s4-code"></pre>
+      <p class="note" id="s4-note"></p>
+    </div>
+  </div>
+</section>
+
+<!-- 5 -->
+<section class="slide" data-title="The fix" hidden>
+  <div class="copy">
+    <div class="eyebrow">The fix</div>
+    <h2>Align the icon. Let the tap area overflow.</h2>
+    <p class="lead">The icon sits on the padding like any other content. The tap area spreads (44 − icon) ÷ 2 on each side. Padding at least that wide keeps it inside the container.</p>
+    <div class="controls">
+      <div class="ctl"><span class="lbl">Icon size</span>
+        <div class="seg" role="group" aria-label="Icon size">
+          <button type="button" data-s5="16" aria-pressed="true">16</button>
+          <button type="button" data-s5="20" aria-pressed="false">20</button>
+          <button type="button" data-s5="24" aria-pressed="false">24</button>
+        </div>
+      </div>
+      <div class="ctl"><label for="s5-pad">Card padding <output id="s5-padv">16px</output></label><input type="range" id="s5-pad" min="4" max="24" step="2" value="16"></div>
+    </div>
+    <div class="readout" id="s5-out" aria-live="polite"></div>
+  </div>
+  <div class="stage">
+    <div class="fit" data-fit data-max="2.5">
+      <div class="d5 mk">
+        <div class="card5" id="card5">
+          <div class="row">
+            <div><div class="t">Delivery update</div><div class="s">Arriving today, 4–6 pm</div></div>
+            <div class="ib" id="s5-ib"><svg class="ic"><use href="#i-x"/></svg></div>
+          </div>
+          <div class="ta" id="s5-ta"></div>
+          <div class="redline" id="s5-m"><span></span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 6 -->
+<section class="slide" data-title="Neighbours" hidden>
+  <div class="copy">
+    <div class="eyebrow">The fix</div>
+    <h2>Small neighbours need a gap of 44 − icon.</h2>
+    <p class="lead">When two tap areas overlap, a tap between them can hit either one. For 16px icons the gap is 28px. For 24px icons it’s 20px.</p>
+    <div class="controls">
+      <div class="ctl"><span class="lbl">Icon size</span>
+        <div class="seg" role="group" aria-label="Icon size">
+          <button type="button" data-s6="16" aria-pressed="true">16</button>
+          <button type="button" data-s6="24" aria-pressed="false">24</button>
+        </div>
+      </div>
+      <div class="ctl"><label for="s6-gap">Gap between icons <output id="s6-gapv">8px</output></label><input type="range" id="s6-gap" min="0" max="40" step="2" value="8"></div>
+    </div>
+    <div class="legend"><span><i class="sw okd"></i>Tap area</span><span><i class="sw" style="border:1px solid var(--bad);background:repeating-linear-gradient(45deg,color-mix(in srgb,var(--bad) 55%,transparent) 0 2px,transparent 2px 5px)"></i>Overlap</span></div>
+    <div class="readout" id="s6-out" aria-live="polite"></div>
+  </div>
+  <div class="stage">
+    <div class="fit" data-fit data-max="2.5">
+      <div class="d6 mk">
+        <div class="tb" id="tb">
+          <div class="ib"><svg class="ic"><use href="#i-heart"/></svg></div>
+          <div class="ib"><svg class="ic"><use href="#i-bookmark"/></svg></div>
+          <div class="ib"><svg class="ic"><use href="#i-share"/></svg></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 7 -->
+<section class="slide" data-title="Plugin" hidden>
+  <div class="copy">
+    <div class="eyebrow">The tool</div>
+    <h2>Show targets on a whole screen.</h2>
+    <p class="lead">The plugin finds every tappable component, draws its target and colours it. Nothing in the design moves. Designers fix the spacing, then hide the targets.</p>
+    <div class="btnrow">
+      <button class="btn" id="s7-show" aria-pressed="false">Show targets</button>
+      <button class="btn" id="s7-fix" aria-pressed="false">Fix the spacing</button>
+    </div>
+    <div class="counts" aria-live="polite">
+      <div><i class="sw ok"></i><span class="n" id="c-ok">–</span> Full size, 44 or more</div>
+      <div><i class="sw warn"></i><span class="n" id="c-warn">–</span> Reduced by a neighbour, 24–43</div>
+      <div><i class="sw bad"></i><span class="n" id="c-bad">–</span> Too small, under 24</div>
+    </div>
+    <p class="try"><b>Try</b>Show targets, then fix the spacing. The search and bell icons and the stars change.</p>
+  </div>
+  <div class="stage">
+    <div class="fit" data-fit data-max="1.4">
+      <div class="screen mk" id="screen">
+        <div class="sb"><span>9:41</span><span>●●●</span></div>
+        <div class="ab">
+          <div class="ib24" data-tap><svg class="ic"><use href="#i-back"/></svg></div>
+          <div class="ttl">Orders</div>
+          <div class="acts">
+            <div class="ib24" data-tap><svg class="ic"><use href="#i-search"/></svg></div>
+            <div class="ib24" data-tap><svg class="ic"><use href="#i-bell"/></svg></div>
+          </div>
+        </div>
+        <div class="chips">
+          <div class="chip on" data-tap>All</div><div class="chip" data-tap>Open</div><div class="chip" data-tap>Delivered</div><div class="chip" data-tap>Returned</div>
+        </div>
+        <div class="orow" data-tap><div class="thumb"><svg class="ic"><use href="#i-box"/></svg></div><div class="tx"><div class="a">Order #4821</div><div class="b">2 items · Arriving today</div></div><div class="ib16" data-tap><svg class="ic"><use href="#i-more"/></svg></div></div>
+        <div class="orow" data-tap><div class="thumb"><svg class="ic"><use href="#i-box"/></svg></div><div class="tx"><div class="a">Order #4790</div><div class="b">1 item · Delivered 3 Dec</div></div><div class="ib16" data-tap><svg class="ic"><use href="#i-more"/></svg></div></div>
+        <div class="orow" data-tap><div class="thumb"><svg class="ic"><use href="#i-box"/></svg></div><div class="tx"><div class="a">Order #4702</div><div class="b">4 items · Delivered 28 Nov</div></div><div class="ib16" data-tap><svg class="ic"><use href="#i-more"/></svg></div></div>
+        <div class="rate">
+          <div class="q">How was your last delivery?</div>
+          <div class="stars"><span data-tap><svg class="ic"><use href="#i-star"/></svg></span><span data-tap><svg class="ic"><use href="#i-star"/></svg></span><span data-tap><svg class="ic"><use href="#i-star"/></svg></span><span data-tap><svg class="ic"><use href="#i-star"/></svg></span><span data-tap><svg class="ic"><use href="#i-star"/></svg></span></div>
+        </div>
+        <div class="links"><span data-tap>Help</span><span data-tap>Terms</span></div>
+        <div class="spacer"></div>
+        <div class="tabs">
+          <div data-tap><svg class="ic"><use href="#i-home"/></svg>Home</div>
+          <div class="on" data-tap><svg class="ic"><use href="#i-box"/></svg>Orders</div>
+          <div data-tap><svg class="ic"><use href="#i-heart"/></svg>Saved</div>
+          <div data-tap><svg class="ic"><use href="#i-user"/></svg>Account</div>
+        </div>
+        <div class="ovl" id="ovl" hidden></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 8 -->
+<section class="slide" data-title="In code" hidden>
+  <div class="copy">
+    <div class="eyebrow">In code</div>
+    <h2>The component owns the tap area once.</h2>
+    <p class="lead">Every platform can grow the hit area without changing layout. Built into the code component, product teams never redo it.</p>
+    <p class="lead">One limit everywhere: taps outside the parent don’t reach the button. That’s why the padding rule matters.</p>
+  </div>
+  <div class="stage code">
+    <div class="tabsbar" role="tablist" aria-label="Platform">
+      <button role="tab" aria-selected="true" data-code="web">Web</button>
+      <button role="tab" aria-selected="false" data-code="ios">iOS</button>
+      <button role="tab" aria-selected="false" data-code="android">Android</button>
+      <button role="tab" aria-selected="false" data-code="rn">React Native</button>
+    </div>
+    <div class="codebox" role="tabpanel">
+<pre data-code-panel="web">.icon-button {
+  position: relative;
+  width: 16px;
+  height: 16px;
+}
+.icon-button::before {
+  content: "";
+  position: absolute;
+  inset: -14px;  <span class="cm">/* (44 − 16) ÷ 2 */</span>
+}</pre>
+<pre data-code-panel="ios" hidden>final class IconButton: UIButton {
+  var minTarget: CGFloat = 44
+
+  override func point(inside point: CGPoint,
+                      with event: UIEvent?) -> Bool {
+    let dx = max(0, (minTarget - bounds.width) / 2)
+    let dy = max(0, (minTarget - bounds.height) / 2)
+    return bounds.insetBy(dx: -dx, dy: -dy).contains(point)
+  }
+}</pre>
+<pre data-code-panel="android" hidden>val parent = closeButton.parent as View
+parent.post {
+  val extra = (14 * resources.displayMetrics.density).toInt()
+  val area = Rect()
+  closeButton.getHitRect(area)
+  area.inset(-extra, -extra)  <span class="cm">// grow 14dp each side</span>
+  parent.touchDelegate = TouchDelegate(area, closeButton)
+}</pre>
+<pre data-code-panel="rn" hidden>&lt;Pressable
+  hitSlop={14}  <span class="cm">// (44 − 16) ÷ 2</span>
+  style={{ width: 16, height: 16 }}
+  onPress={onClose}
+&gt;
+  &lt;CloseIcon size={16} /&gt;
+&lt;/Pressable&gt;</pre>
+    </div>
+    <div class="codefoot">Layout size stays 16 × 16. Only the area that accepts taps grows.</div>
+  </div>
+</section>
+
+<!-- 9 -->
+<section class="slide final" data-title="Proposal" hidden>
+  <div class="col">
+    <div class="eyebrow">Proposal</div>
+    <h2>Who owns what</h2>
+    <div class="own">
+      <div><b>Code components</b><p>Own the tap area. Icon buttons, close buttons and chips reach 44 without changing size.</p></div>
+      <div><b>Figma components</b><p>Stay their true size. No wrappers, no hidden layers.</p></div>
+      <div><b>Plugin</b><p>Shows every target on a screen and flags the ones that fail. Add containers only as a last resort.</p></div>
+    </div>
+  </div>
+  <div class="col">
+    <div class="eyebrow">Guideline</div>
+    <h2>Rules for product teams</h2>
+    <ul class="rules">
+      <li><span>Align icons to the visible edge, not the tap area.</span><span class="v">16px padding</span></li>
+      <li><span>Leave room between a small control and its container edge.</span><span class="v">(44 − icon) ÷ 2</span></li>
+      <li><span>Keep small neighbours apart.</span><span class="v">44 − icon</span></li>
+      <li><span>Run Show targets on every screen before handoff.</span><span class="v">Ready for dev</span></li>
+    </ul>
+    <div class="tiers"><span><i class="sw ok"></i>44+ full size</span><span><i class="sw warn"></i>24–43 reduced</span><span><i class="sw bad"></i>Under 24 fails WCAG 2.2 AA</span></div>
+    <p class="foot">Numbers use 44 (iOS). With 40 on Android, a 16px icon needs 12px to the edge and 24px between neighbours.</p>
+  </div>
+</section>
+
+</div>
+<nav class="bar" aria-label="Slides">
+  <button class="nav" id="prev" aria-label="Previous slide"><svg class="ic"><use href="#i-back"/></svg></button>
+  <button class="nav" id="next" aria-label="Next slide"><svg class="ic"><use href="#i-next"/></svg></button>
+  <span class="pos" id="pos">1 / 9</span>
+  <div class="dots" id="dots"></div>
+</nav>
+</main>
+
+<script>
+(function () {
+  const $ = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+  const slides = $$('.slide');
+  let cur = 0;
+
+  /* position of el inside root, in root's own (unscaled) px */
+  function rel(el, root) {
+    const a = el.getBoundingClientRect(), b = root.getBoundingClientRect();
+    const k = b.width / root.offsetWidth || 1;
+    return { x: (a.left - b.left) / k, y: (a.top - b.top) / k, w: a.width / k, h: a.height / k };
+  }
+
+  function fit(scope) {
+    $$('[data-fit]', scope).forEach(el => {
+      const box = el.parentElement;
+      el.style.transform = 'translate(-50%,-50%)';
+      const w = el.offsetWidth, h = el.offsetHeight;
+      if (!w || !h) return;
+      const max = parseFloat(el.dataset.max || '1');
+      const k = Math.max(0.2, Math.min(box.clientWidth * 0.92 / w, box.clientHeight * 0.9 / h, max));
+      el.style.transform = `translate(-50%,-50%) scale(${k})`;
+    });
+  }
+
+  /* nav */
+  const dots = $('#dots');
+  slides.forEach((s, i) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.setAttribute('aria-label', `Slide ${i + 1}: ${s.dataset.title}`);
+    b.innerHTML = '<span></span>';
+    b.addEventListener('click', () => go(i));
+    dots.appendChild(b);
+  });
+  function go(i) {
+    i = Math.max(0, Math.min(slides.length - 1, i));
+    slides.forEach((s, j) => { s.hidden = j !== i; });
+    cur = i;
+    $('#pos').textContent = `${i + 1} / ${slides.length}`;
+    $$('button', dots).forEach((b, j) => b.setAttribute('aria-current', j === i ? 'true' : 'false'));
+    $('#prev').disabled = i === 0;
+    $('#next').disabled = i === slides.length - 1;
+    try { history.replaceState(null, '', '#s' + (i + 1)); } catch (e) {}
+    refresh();
+  }
+  function refresh() {
+    const s = slides[cur];
+    fit(s);
+    (hooks[cur] || (() => {}))();
+  }
+  $('#prev').addEventListener('click', () => go(cur - 1));
+  $('#next').addEventListener('click', () => go(cur + 1));
+  document.addEventListener('keydown', e => {
+    if (e.target.closest('input, textarea, select, [role="tab"]')) return;
+    if (e.key === 'ArrowRight' || e.key === 'PageDown') { e.preventDefault(); go(cur + 1); }
+    if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); go(cur - 1); }
+  });
+  let rz;
+  window.addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(refresh, 60); });
+  window.addEventListener('hashchange', () => { const m = location.hash.match(/^#s(\d+)$/); if (m && +m[1] - 1 !== cur) go(+m[1] - 1); });
+
+  const hooks = {};
+
+  /* 2: two sizes */
+  const d2 = $('#d2');
+  $('#s2-show').addEventListener('change', e => d2.classList.toggle('hide-area', !e.target.checked));
+  $('#s2-stage').addEventListener('pointerdown', e => {
+    const b = d2.getBoundingClientRect();
+    const k = b.width / d2.offsetWidth;
+    const x = (e.clientX - b.left) / k, y = (e.clientY - b.top) / k;
+    const in16 = x >= 92 && x <= 108 && y >= 92 && y <= 108;
+    const in44 = x >= 78 && x <= 122 && y >= 78 && y <= 122;
+    $$('.tap', d2).slice(0, -7).forEach(n => n.remove());
+    const dot = document.createElement('div');
+    dot.className = 'tap';
+    dot.style.left = x + 'px'; dot.style.top = y + 'px';
+    dot.style.background = in44 ? 'var(--ok)' : 'var(--bad)';
+    d2.appendChild(dot);
+    const st = $('#s2-state');
+    if (in44) { st.classList.add('on'); setTimeout(() => st.classList.remove('on'), 180); }
+    $('#s2-out').innerHTML = in16
+      ? '<span class="tag ok">Hit</span>On the icon. The button responds.'
+      : in44
+        ? '<span class="tag ok">Hit</span>Off the icon, inside the tap area. The button still responds.'
+        : '<span class="tag bad">Miss</span>Outside the tap area. Nothing happens.';
+  });
+
+  /* 3: alignment */
+  const sheet = $('#sheet');
+  let s3 = 'baked';
+  $$('[data-s3]').forEach(b => b.addEventListener('click', () => {
+    s3 = b.dataset.s3;
+    $$('[data-s3]').forEach(x => x.setAttribute('aria-pressed', x === b ? 'true' : 'false'));
+    sheet.classList.toggle('baked', s3 === 'baked');
+    sheet.classList.toggle('overflow', s3 === 'overflow');
+    hooks[2]();
+  }));
+  hooks[2] = () => {
+    const r = rel($('svg', $('#s3-close')), sheet);
+    const x1 = r.x + r.w, w = sheet.offsetWidth - x1;
+    const m = $('#s3-m');
+    m.style.left = x1 + 'px'; m.style.width = w + 'px'; m.style.top = (r.y + r.h / 2) + 'px';
+    $('span', m).textContent = Math.round(w);
+    $('#s3-out').innerHTML = s3 === 'baked'
+      ? `<span class="tag bad">Off edge</span>The icon sits ${Math.round(w)}px from the sheet edge. Everything else sits at 16px. To line it up, designers add negative spacing or detach the component.`
+      : `<span class="tag ok">Aligned</span>The icon sits on the 16px content edge. The 44px tap area spreads past it and stays inside the sheet.`;
+  };
+
+  /* 4: handoff */
+  const L = {
+    header: { name: 'Sheet header', kind: 'Frame', size: '220 × 24', code: 'display: flex;\njustify-content: space-between;\nalign-items: center;', note: '' },
+    title: { name: 'Title', kind: 'Text', size: '96 × 24', code: 'font-size: 17px;\nfont-weight: 600;', note: '' },
+    close: { name: 'Close button', kind: 'Component', size: '16 × 16', code: 'width: 16px;\nheight: 16px;', note: 'The size and the code say 16 × 16. The tap area isn’t in either.' },
+    tap: { name: 'Tap area', kind: 'Rectangle, absolute, hidden', size: '44 × 44', code: 'position: absolute;\nleft: -14px;\ntop: -14px;\nwidth: 44px;\nheight: 44px;', note: 'It reads as a plain rectangle. A developer may build it as a real box, which changes the layout, or skip it.' },
+    icon: { name: 'Icon / close', kind: 'Vector', size: '16 × 16', code: 'width: 16px;\nheight: 16px;', note: '' }
+  };
+  const mini = $('#mini');
+  let s4sel = 'close', s4eye = false;
+  function s4render() {
+    const d = L[s4sel];
+    $('#s4-name').textContent = d.name; $('#s4-kind').textContent = d.kind; $('#s4-size').textContent = d.size;
+    $('#s4-code').textContent = d.code; $('#s4-note').textContent = d.note;
+    $$('.layer').forEach(b => b.setAttribute('aria-pressed', b.dataset.l === s4sel ? 'true' : 'false'));
+    $$('[data-sel]', mini.parentElement).forEach(n => n.classList.toggle('sel', n.dataset.sel === s4sel && !(s4sel === 'tap' && !s4eye)));
+    mini.classList.toggle('show-tap', s4eye);
+    const eye = $('#s4-eye');
+    eye.setAttribute('aria-pressed', s4eye ? 'true' : 'false');
+    eye.setAttribute('aria-label', s4eye ? 'Hide tap area layer' : 'Show tap area layer');
+    $('use', eye).setAttribute('href', s4eye ? '#i-eye' : '#i-eye-off');
+    $('.layer[data-l="tap"]').classList.toggle('hidden-layer', !s4eye);
+  }
+  $$('.layer').forEach(b => b.addEventListener('click', () => { s4sel = b.dataset.l; s4render(); }));
+  $('#s4-eye').addEventListener('click', () => { s4eye = !s4eye; s4render(); });
+  s4render();
+
+  /* 5: fix */
+  let s5icon = 16;
+  const card5 = $('#card5');
+  $$('[data-s5]').forEach(b => b.addEventListener('click', () => {
+    s5icon = +b.dataset.s5;
+    $$('[data-s5]').forEach(x => x.setAttribute('aria-pressed', x === b ? 'true' : 'false'));
+    hooks[4]();
+  }));
+  $('#s5-pad').addEventListener('input', () => hooks[4]());
+  hooks[4] = () => {
+    const pad = +$('#s5-pad').value;
+    $('#s5-padv').textContent = pad + 'px';
+    card5.style.padding = pad + 'px';
+    const ib = $('#s5-ib');
+    ib.style.width = ib.style.height = s5icon + 'px';
+    const r = rel(ib, card5);
+    const o = (44 - s5icon) / 2;
+    const ta = $('#s5-ta');
+    ta.style.left = (r.x - o) + 'px'; ta.style.top = (r.y - o) + 'px'; ta.style.width = ta.style.height = '44px';
+    const past = Math.max(0, o - pad);
+    ta.classList.toggle('out', past > 0);
+    const m = $('#s5-m');
+    m.style.left = (r.x + r.w) + 'px'; m.style.width = pad + 'px'; m.style.top = (r.y + r.h / 2) + 'px';
+    $('span', m).textContent = pad;
+    $('#s5-out').innerHTML = past > 0
+      ? `<span class="tag warn">${past}px past</span>Overflow is <span class="num">(44 − ${s5icon}) ÷ 2 = ${o}px</span>, padding is ${pad}px. Fine at a screen edge. Next to another control, the tap areas overlap.`
+      : `<span class="tag ok">Inside</span>Overflow is <span class="num">(44 − ${s5icon}) ÷ 2 = ${o}px</span>, padding is ${pad}px. The tap area stays inside the card.`;
+  };
+
+  /* 6: neighbours */
+  let s6icon = 16;
+  const tb = $('#tb');
+  $$('[data-s6]').forEach(b => b.addEventListener('click', () => {
+    s6icon = +b.dataset.s6;
+    $$('[data-s6]').forEach(x => x.setAttribute('aria-pressed', x === b ? 'true' : 'false'));
+    hooks[5]();
+  }));
+  $('#s6-gap').addEventListener('input', () => hooks[5]());
+  hooks[5] = () => {
+    const gap = +$('#s6-gap').value;
+    $('#s6-gapv').textContent = gap + 'px';
+    tb.style.gap = gap + 'px';
+    $$('.ta, .ov', tb).forEach(n => n.remove());
+    const ibs = $$('.ib', tb);
+    ibs.forEach(ib => { ib.style.width = ib.style.height = s6icon + 'px'; });
+    const o = (44 - s6icon) / 2;
+    const rs = ibs.map(ib => rel(ib, tb));
+    rs.forEach(r => {
+      const t = document.createElement('div');
+      t.className = 'ta';
+      Object.assign(t.style, { left: (r.x - o) + 'px', top: (r.y - o) + 'px', width: '44px', height: '44px' });
+      tb.appendChild(t);
+    });
+    const need = 44 - s6icon;
+    const ov = need - gap;
+    if (ov > 0) {
+      for (let i = 0; i < rs.length - 1; i++) {
+        const a = rs[i], left = a.x + a.w + o - ov;
+        const v = document.createElement('div');
+        v.className = 'ov';
+        Object.assign(v.style, { left: left + 'px', top: (a.y - o) + 'px', width: ov + 'px', height: '44px' });
+        tb.appendChild(v);
+      }
+    }
+    $('#s6-out').innerHTML = ov > 0
+      ? `<span class="tag bad">Overlap ${ov}px</span>Gap is ${gap}px. ${s6icon}px icons need <span class="num">44 − ${s6icon} = ${need}px</span>.`
+      : ov === 0
+        ? `<span class="tag ok">Touching</span>Gap is ${gap}px, exactly <span class="num">44 − ${s6icon}</span>. Each icon keeps a full 44px target.`
+        : `<span class="tag ok">Clear</span>Gap is ${gap}px. ${-ov}px to spare beyond the ${need}px needed.`;
+  };
+
+  /* 7: plugin */
+  const screen = $('#screen'), ovl = $('#ovl');
+  let s7show = false, s7fix = false;
+  $('#s7-show').addEventListener('click', e => { s7show = !s7show; e.currentTarget.setAttribute('aria-pressed', s7show); e.currentTarget.textContent = s7show ? 'Hide targets' : 'Show targets'; hooks[6](); });
+  $('#s7-fix').addEventListener('click', e => { s7fix = !s7fix; e.currentTarget.setAttribute('aria-pressed', s7fix); e.currentTarget.textContent = s7fix ? 'Undo the fix' : 'Fix the spacing'; hooks[6](); });
+  function targets() {
+    const MIN = 44, els = $$('[data-tap]', screen);
+    const items = els.map(el => {
+      const r = rel(el, screen);
+      const w = Math.max(r.w, MIN), h = Math.max(r.h, MIN);
+      const cx = r.x + r.w / 2, cy = r.y + r.h / 2;
+      return { el, r, t: { l: cx - w / 2, r: cx + w / 2, t: cy - h / 2, b: cy + h / 2 } };
+    });
+    const nested = (a, b) => a.el.contains(b.el) || b.el.contains(a.el);
+    for (let i = 0; i < items.length; i++) for (let j = i + 1; j < items.length; j++) {
+      const A = items[i], B = items[j];
+      if (nested(A, B)) continue;
+      const a = A.t, b = B.t;
+      if (a.l >= b.r || b.l >= a.r || a.t >= b.b || b.t >= a.b) continue;
+      const ar = A.r, br = B.r;
+      if (ar.x + ar.w <= br.x || br.x + br.w <= ar.x) {
+        const [L1, R1] = ar.x < br.x ? [A, B] : [B, A];
+        const m = (R1.t.l + L1.t.r) / 2;
+        L1.t.r = Math.max(m, L1.r.x + L1.r.w);
+        R1.t.l = Math.min(m, R1.r.x);
+      } else if (ar.y + ar.h <= br.y || br.y + br.h <= ar.y) {
+        const [T1, B1] = ar.y < br.y ? [A, B] : [B, A];
+        const m = (B1.t.t + T1.t.b) / 2;
+        T1.t.b = Math.max(m, T1.r.y + T1.r.h);
+        B1.t.t = Math.min(m, B1.r.y);
+      }
+    }
+    return items.map(it => {
+      const w = it.t.r - it.t.l, h = it.t.b - it.t.t, s = Math.min(w, h);
+      return { ...it, w, h, cls: s >= MIN - 0.5 ? 'ok' : s >= 24 - 0.01 ? 'warn' : 'bad' };
+    });
+  }
+  hooks[6] = () => {
+    screen.classList.toggle('fixed', s7fix);
+    const res = targets();
+    const c = { ok: 0, warn: 0, bad: 0 };
+    res.forEach(x => c[x.cls]++);
+    $('#c-ok').textContent = s7show ? c.ok : '–';
+    $('#c-warn').textContent = s7show ? c.warn : '–';
+    $('#c-bad').textContent = s7show ? c.bad : '–';
+    ovl.hidden = !s7show;
+    ovl.innerHTML = '';
+    if (!s7show) return;
+    res.forEach(x => {
+      const d = document.createElement('div');
+      d.className = 'tgt ' + x.cls;
+      Object.assign(d.style, { left: x.t.l + 'px', top: x.t.t + 'px', width: x.w + 'px', height: x.h + 'px' });
+      ovl.appendChild(d);
+    });
+  };
+
+  /* 8: code tabs */
+  $$('[data-code]').forEach(b => b.addEventListener('click', () => {
+    $$('[data-code]').forEach(x => x.setAttribute('aria-selected', x === b ? 'true' : 'false'));
+    $$('[data-code-panel]').forEach(p => { p.hidden = p.dataset.codePanel !== b.dataset.code; });
+  }));
+  $('.tabsbar').addEventListener('keydown', e => {
+    if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+    const t = $$('[data-code]'), i = t.indexOf(document.activeElement);
+    if (i < 0) return;
+    const n = t[(i + (e.key === 'ArrowRight' ? 1 : t.length - 1)) % t.length];
+    n.focus(); n.click();
+  });
+
+  const start = (() => { const m = location.hash.match(/^#s(\d+)$/); return m ? +m[1] - 1 : 0; })();
+  const boot = () => go(start);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(boot); else boot();
+  go(start);
+})();
+</script>

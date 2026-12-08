@@ -13,7 +13,7 @@ export interface TargetIn {
   id: string
   /** The visible layer's bounds, in page coordinates. */
   visual: Rect
-  /** Minimum target size for this layer (already resolved from the token). */
+  /** Minimum target size for this layer (44 for iOS, 40 for Android). */
   min: number
   /** Bounds of an applied container, when the layer is already wrapped. */
   fixed?: Rect
