@@ -1,7 +1,7 @@
 // Checks added by the December audit: one for each fix that the other scenario files do not already cover.
 const { makeWorld, button, report, summary, scene, names, health, countLooks } = require('./lib')
 const rect = (W, name) => W.rectsOf().find((r) => r.name.indexOf(name + ' ·') === 0)
-const wrappersIn = (n) => { const out = []; const walk = (x) => { if (x.getPluginData && x.getPluginData('tt-wrapper')) out.push(x); (x.children || []).forEach(walk) }; walk(n); return out }
+const wrappersIn = (n) => { const out = []; const walk = (x) => { if (x.getPluginData && x.tt('wrapper')) out.push(x); (x.children || []).forEach(walk) }; walk(n); return out }
 
 ;(async () => {
   // 1. Saved data that is damaged must never lead to anything being deleted.
@@ -30,7 +30,7 @@ const wrappersIn = (n) => { const out = []; const walk = (x) => { if (x.getPlugi
     const upright = button(W, 'Upright', { w: 20, h: 20, x: 200, y: 60 }); screen.appendChild(upright)
     const at = [flipped.x, flipped.y]
     await A.select([screen]); await A.send('apply')
-    report('Add skips a flipped layer and says so', !flipped.parent.getPluginData('tt-wrapper') && !!upright.parent.getPluginData('tt-wrapper') && /rotated or flipped/.test(A.message()) && flipped.x === at[0] && flipped.y === at[1] && health(W, A, 'flipped'), A.message())
+    report('Add skips a flipped layer and says so', !flipped.parent.tt('wrapper') && !!upright.parent.tt('wrapper') && /rotated or flipped/.test(A.message()) && flipped.x === at[0] && flipped.y === at[1] && health(W, A, 'flipped'), A.message())
   }
 
   // 3. Someone editing another frame on the same page costs nothing.
@@ -69,15 +69,15 @@ const wrappersIn = (n) => { const out = []; const walk = (x) => { if (x.getPlugi
     await A.select([S.toolbar, S.card]); await W.run(500)
     report('two frames with different platforms: Size reads "mixed"', A.selected().platform === 'mixed' && A.selected().sizeNow === '' && health(W, A, 'mixed size'), A.selected())
     await A.send('mark', { value: 'mixed', component: false })
-    report('"mixed" is never stored as a choice', S.toolbar.getPluginData('tt-mark') === '' && health(W, A, 'mixed stored'), S.toolbar.getPluginData('tt-mark'))
+    report('"mixed" is never stored as a choice', S.toolbar.tt('mark') === '' && health(W, A, 'mixed stored'), S.toolbar.tt('mark'))
     await A.send('mark', { value: 'banana', component: false })
-    report('an unknown value from the panel is treated as auto', S.toolbar.getPluginData('tt-mark') === '' && health(W, A, 'unknown value'), S.toolbar.getPluginData('tt-mark'))
+    report('an unknown value from the panel is treated as auto', S.toolbar.tt('mark') === '' && health(W, A, 'unknown value'), S.toolbar.tt('mark'))
   }
 
   // 5. Saved component choices that cannot be read: said once, never an error, and the pickers keep working.
   for (const raw of ['null', '[1,2]', 'not json', '"text"', '{"k":"maybe"}']) {
     const W = makeWorld(); const S = scene(W)
-    W.raw(W.root)._data['tt-components'] = raw
+    W.setTT(W.root, 'components', raw)
     const A = W.addPlugin('A'); await A.send('init')
     await A.select([S.screen]); await A.send('overlay'); await W.run(3000)
     const told = A.posted.filter((m) => m.type === 'tt:state' && /could not be read/.test(m.message || '')).length

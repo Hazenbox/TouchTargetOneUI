@@ -13,7 +13,14 @@ The window can be resized by dragging its bottom-right corner.
 
 ## How it finds tappable layers
 
-A component is tappable when it has its own layer called "State layer" (any spelling: "state-layer", "StateLayer"). Layers inside nested components and slots are checked on their own, so a card is not tappable just because it holds a button. A plain frame with a state layer directly inside it (a detached button) and any layer with a prototype tap also count. A screen-sized layer (320 × 480 or larger) is treated as a screen, not a control.
+A component is tappable when either of these is true:
+
+- It has its own layer called "State layer" (any spelling: "state-layer", "StateLayer").
+- A mode of the Interaction state variable collection (idle, hover, pressed, focus) is set on it: on the copy, on its main component, or on the set of variants. Some components, such as the icon button, have no state layer at all and are marked only this way. The collection is recognised by its name ("Interaction state") or, under another name, by having both a hover and a pressed mode.
+
+Only components and their copies are found this way. A mode set on a plain frame (to preview its contents in a state) does not make the frame a control.
+
+Layers inside nested components and slots are checked on their own, so a card is not tappable just because it holds a button. A plain frame with a state layer directly inside it (a detached button) and any layer with a prototype tap also count. A detached control that has no state layer is not found: turn it on with This layer. A screen-sized layer (320 × 480 or larger) is treated as a screen, not a control.
 
 Where two targets would collide, each one shifts away from its neighbour and still contains its own layer, so two small icons side by side can both get a full target. A screen keeps its targets inside itself; smaller frames shown together compete with each other, so targets drawn together never overlap.
 
@@ -32,10 +39,11 @@ Targets follow just after a change, not during a drag: Figma tells a plugin abou
 ## Known limits
 
 - **Add in a frame without auto layout.** Nothing makes room there, so a free-positioned layer that sits too close to another tappable layer is skipped, and the message says so.
-- **Add inside a component instance.** Figma does not allow it. Add the container in the main component.
+- **Add inside a component instance.** Figma does not allow it. Add the container in the main component. What sits in a slot can be changed, so Add and Remove work there; they change that one copy only, also for content the slot got from its component.
+- **A variable mode set on a component while targets are shown.** Figma does not tell the plugin about it. The plugin checks when you select something else, so the target appears then. A mode a teammate sets is seen after Hide, then Show.
+- **Two versions on one file.** Use this version everywhere. An older copy of the plugin still reads and writes the old storage (see below), so the two would not see each other's choices.
 - **Rotated or flipped layers** are not wrapped, because wrapping would move them.
 - **Undo.** Figma keeps the plugin's drawing in the same undo history as your edits. Undo while targets are shown may step through target changes; the plugin repairs the targets, but redo may be lost. After the plugin is closed, undo can bring the overlay back; it is cleared the next time the plugin opens on that page.
-- **Saved choices** (This layer, This component, Size) are stored with the plugin's id. If the plugin is later published under a new id, they will not be read.
 
 ## Checks
 
@@ -50,7 +58,7 @@ npm run check
 
 - `npm run typecheck`: the plugin against Figma's official typings, and the tests.
 - `npm run test`: unit tests for the geometry, state-layer detection and platform inheritance.
-- `npm run smoke`: about 300 scenarios that drive the built plugin through a strict mock of Figma (`test/strict/`). The mock reports every change back the way Figma does, throws on deleted layers and on invalid settings, and has a small auto-layout engine. Scenarios cover every panel action on every kind of selection, live editing, races (deleting a frame mid-scan, switching page, closing), containers, damaged saved data, two people on one page, and very large frames.
+- `npm run smoke`: about 360 scenarios that drive the built plugin through a strict mock of Figma (`test/strict/`). The mock reports every change back the way Figma does, throws on deleted layers and on invalid settings, and has a small auto-layout engine. Scenarios cover every panel action on every kind of selection, live editing, races (deleting a frame mid-scan, switching page, closing), containers, variable modes, slots, saved choices from earlier versions, damaged saved data, two people on one page, and very large frames.
 - `npm run fuzz`: thousands of random layouts through the geometry, and hundreds of runs of random edits and button presses, each of which must end with no error, at rest, and with live targets equal to a fresh Show.
 
 The mock is not Figma: real auto layout, Figma's undo stack and its speed can only be checked in Figma itself.
@@ -60,6 +68,19 @@ The mock is not Figma: real auto layout, Figma's undo stack and its speed can on
 1. In Figma desktop: Plugins → Development → Import plugin from manifest.
 2. Choose `manifest.json` in this folder.
 3. Select a frame and press Show.
+
+## Where choices are stored
+
+This layer, This component, Size and the note on each container are stored in the file as shared plugin data, under the namespace `touchtargets`. They do not depend on this plugin's id, and another plugin can read them:
+
+| Key | On | Value |
+| --- | --- | --- |
+| `mark` | a layer | `yes` or `no` |
+| `platform` | a layer | `ios` or `android` |
+| `components` | the document | JSON: component key → `yes` or `no` |
+| `container` | a container frame | JSON: how the layer inside was sized before |
+
+Earlier versions stored these privately (`tt-mark`, `tt-platform`, `tt-components`, `tt-wrapper`). When a page is opened with the plugin running, what is stored on that page is copied to shared data. A page that has not been opened with this version yet, and choices on layers inside a component instance, are still read from the old place, which only this plugin id can do.
 
 ## Adding it to another plugin
 

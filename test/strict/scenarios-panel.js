@@ -142,7 +142,7 @@ async function fresh(o) { const W = makeWorld(o); const S = scene(W); const A = 
   // The file-wide component choices live on the document, where a host plugin with the same id or an old version can write them.
   for (const rawValue of ['null', '[1,2]', '{bad json', '"text"', '5', 'true', '{"k-Send":"maybe"}', '{"k-Send":null}', '{"__proto__":"yes","constructor":"no"}', '{"k-Send":"no","k-Icon":"yes"}']) {
     const W = makeWorld(); const S = scene(W)
-    W.root.setPluginData('tt-components', rawValue)
+    W.root.setSharedPluginData('touchtargets', 'components', rawValue)
     const A = W.addPlugin('A')
     await A.send('init'); await A.select([S.screen]); await A.send('overlay')
     await A.select([S.send]); await A.send('mark', { value: 'no', component: true }); await A.send('mark', { value: '', component: true })
@@ -150,7 +150,7 @@ async function fresh(o) { const W = makeWorld(o); const S = scene(W); const A = 
     const shown = names(W)
     await A.send('mark', { value: '', component: true })
     await A.select([]); await A.send('overlay'); await A.select([S.screen]); await A.send('overlay')
-    report(`component choices stored as ${rawValue}: no errors and still usable`, health(W, A, rawValue) && A.state().overlayOn && shown.includes('Icon') && W.rectsOf().length >= 5, { on: A.state() && A.state().overlayOn, shown, now: names(W), stored: W.root.getPluginData('tt-components') })
+    report(`component choices stored as ${rawValue}: no errors and still usable`, health(W, A, rawValue) && A.state().overlayOn && shown.includes('Icon') && W.rectsOf().length >= 5, { on: A.state() && A.state().overlayOn, shown, now: names(W), stored: W.root.tt('components') })
   }
   summary()
 })().catch((e) => { console.log('CRASH', e && e.stack || e); process.exit(2) })

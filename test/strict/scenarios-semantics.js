@@ -10,7 +10,7 @@ const abs = (r) => { const b = r.absoluteBoundingBox; return { x: b.x, y: b.y, w
     await A.select([S.toolbar]); await A.send('apply')
     const w = S.edit.parent
     await A.select([w]); await A.send('remove')
-    report('select a container itself and press Remove: removed, with a normal message', !S.edit.parent.getPluginData('tt-wrapper') && A.errors().length === 0 && /1 container removed/.test(A.message()), { containerRemoved: w.removed, panelShows: A.message() })
+    report('select a container itself and press Remove: removed, with a normal message', !S.edit.parent.tt('wrapper') && A.errors().length === 0 && /1 container removed/.test(A.message()), { containerRemoved: w.removed, panelShows: A.message() })
     await A.select([S.toolbar]); await A.send('remove')
     // with targets pinned to the container and nothing selected
     await A.select([S.toolbar]); await A.send('apply')
@@ -24,7 +24,7 @@ const abs = (r) => { const b = r.absoluteBoundingBox; return { x: b.x, y: b.y, w
     await A.select([S.toolbar]); await A.send('apply')
     // Send is the layer that gets a container here (Edit and Delete are too close together to wrap).
     const w = S.send.parent
-    report('  (Send is wrapped)', !!w.getPluginData('tt-wrapper'), w.name)
+    report('  (Send is wrapped)', !!w.tt('wrapper'), w.name)
     await A.select([S.screen]); await A.send('overlay')
     await A.select([w]); await A.send('mark', { value: 'no', component: false }); await W.run(3000)
     // A container is the plugin's own frame: the choice is refused with an explanation, and nothing is stored on it.
@@ -160,7 +160,7 @@ const abs = (r) => { const b = r.absoluteBoundingBox; return { x: b.x, y: b.y, w
     await A.select([r])
     for (const [t, x] of [['mark', { value: 'yes', component: false }], ['size', { value: 'android' }], ['apply'], ['remove'], ['mark', { value: 'no', component: false }]]) await A.send(t, x)
     await W.run(5000)
-    report('a target rectangle selected, then every action: overlay unchanged, no errors', JSON.stringify(snapshot(W)) === JSON.stringify(before) && health(W, A, 'own rect') && !W.rectsOf().some((x) => x.getPluginData('tt-wrapper')), { now: snapshot(W).length, was: before.length, wrappersInOverlay: ov.removed ? 'overlay gone' : ov.children.filter((x) => x.getPluginData('tt-wrapper')).length, msg: A.message() })
+    report('a target rectangle selected, then every action: overlay unchanged, no errors', JSON.stringify(snapshot(W)) === JSON.stringify(before) && health(W, A, 'own rect') && !W.rectsOf().some((x) => x.tt('wrapper')), { now: snapshot(W).length, was: before.length, wrappersInOverlay: ov.removed ? 'overlay gone' : ov.children.filter((x) => x.tt('wrapper')).length, msg: A.message() })
     await A.select([ov]); await A.send('mark', { value: 'yes', component: false }); await A.send('apply'); await A.send('size', { value: 'android' }); await W.run(3000)
     report('the overlay frame itself selected: actions treat it as nothing selected', health(W, A, 'own overlay') && W.overlays().length === 1, A.message())
     await A.send('overlay')

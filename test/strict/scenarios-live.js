@@ -52,10 +52,10 @@ async function freshDrawing(W, A, roots) {
     const { W, S, A } = await fresh({ asyncDelay: 5 })
     await A.select([S.toolbar])
     for (const t of ['apply', 'remove', 'apply']) { A.raw({ type: 'tt:' + t }); A.raw({ type: 'tt:' + t }); await W.run(500) }
-    const wrappers = S.toolbar.children.filter((c) => c.getPluginData('tt-wrapper'))
+    const wrappers = S.toolbar.children.filter((c) => c.tt('wrapper'))
     // The toolbar has no auto layout, and Edit and Delete sit 4 px apart: containers there would overlap,
     // so only Send is wrapped (the other two are skipped with a reason). Exactly one container, never a nested one.
-    report('double-pressed Add / Remove / Add: exactly one container per wrappable layer', wrappers.length === 1 && wrappers.every((w) => w.children.length === 1 && !w.children[0].getPluginData('tt-wrapper')) && health(W, A, 'double'), wrappers.length)
+    report('double-pressed Add / Remove / Add: exactly one container per wrappable layer', wrappers.length === 1 && wrappers.every((w) => w.children.length === 1 && !w.children[0].tt('wrapper')) && health(W, A, 'double'), wrappers.length)
     await A.send('remove')
     for (let i = 0; i < 21; i++) A.raw({ type: 'tt:overlay' })
     await W.run(8000)

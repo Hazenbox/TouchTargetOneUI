@@ -12,6 +12,9 @@
 //  - async API calls (getNodeByIdAsync, getMainComponentAsync, clientStorage) resolve on a later task, so other
 //    events can arrive while the plugin awaits them
 //  - several plugin instances can run on one document
+//  - shared plugin data (namespace checked), kept apart from private plugin data
+//  - variable collections and explicit variable modes on layers; collections are looked up asynchronously
+//  - slots: what sits in a slot of an instance can be moved, wrapped and removed; the rest of an instance cannot
 const fs = require('fs')
 const vm = require('vm')
 const path = require('path')
@@ -24,6 +27,8 @@ const HAS_AUTOLAYOUT = new Set(['FRAME', 'COMPONENT', 'COMPONENT_SET', 'INSTANCE
 const NO_LAYOUT_MIXIN = new Set(['SECTION', 'PAGE', 'DOCUMENT', 'SLICE'])
 const NO_CONSTRAINTS = new Set(['GROUP', 'SECTION', 'PAGE', 'DOCUMENT', 'BOOLEAN_OPERATION', 'COMPONENT_SET'])
 const NO_REACTIONS = new Set(['SECTION', 'PAGE', 'DOCUMENT'])
+
+const TT_KEYS = { wrapper: 'container', mark: 'mark', platform: 'platform', components: 'components' }
 
 function makeWorld(opts = {}) {
   // ---------------- virtual clock ----------------
@@ -80,7 +85,7 @@ function makeWorld(opts = {}) {
   let pendingChanges = new Map()
   let flushTimer = null
   const pageListeners = [] // { page, plugin, f }
-  const stats = { events: 0, batches: 0 }
+  const stats = { events: 0, batches: 0, mainLookups: 0 }
   const pageOf = (n) => { let p = n; while (p && p._type !== 'PAGE') p = p._parent; return p || null }
   function rec(node, kind, prop) {
     const page = kind === 'DELETE' ? node._lastPage : pageOf(node)
@@ -230,7 +235,29 @@ function makeWorld(opts = {}) {
   }
 
   // ---------------- nodes ----------------
-  const hasInstanceAbove = (n) => { for (let p = n; p; p = p._parent) if (p._type === 'INSTANCE') return true; return false }
+  // Part of an instance, where Figma lets nothing be moved. Slot content is the designer's own.
+  // `nestedSlotsLocked` models a stricter Figma: a slot in an instance that is itself inside an instance stays closed.
+  const hasInstanceAbove = (n) => {
+    for (let p = n; p; p = p._parent) {
+      if (p._type === 'SLOT') {
+        if (!opts.nestedSlotsLocked) return false
+        let count = 0
+        for (let q = p._parent; q; q = q._parent) if (q._type === 'INSTANCE') count++
+        return count >= 2
+      }
+      if (p._type === 'INSTANCE') return true
+    }
+    return false
+  }
+  const collections = new Map()
+  let nextCollection = 1
+  /** A variable collection, as a library would bring it into the file. */
+  function collection(name, modes, o = {}) {
+    const id = o.id || `VariableCollectionId:${nextCollection++}:${nextCollection}`
+    const c = { id, name, remote: !!o.remote, modes: modes.map((m, i) => ({ modeId: `${id}/m${i}`, name: m })), hangs: !!o.hangs, throws: !!o.throws, lookups: 0 }
+    collections.set(id, c)
+    return c
+  }
   const num = (v, what) => { if (typeof v !== 'number' || !Number.isFinite(v)) throw new Error(`in ${what}: Expected a finite number, received ${String(v)}`); return v }
 
   class N {
@@ -247,6 +274,14 @@ function makeWorld(opts = {}) {
       this._removed = false
       this._lastPage = null
       this._data = Object.assign({}, o.data || {})
+      this._shared = Object.assign({}, o.shared || {})
+      // Explicit variable modes: collection id -> mode id. `modes` and `ownModes` take [collection, modeName] pairs.
+      // On an instance, `modes` are what the library set on its main component (every copy reports them, unless
+      // the world is built with `modesNotInherited`); `ownModes` are set on this one copy by a designer.
+      const toIds = (pairs) => { const out = {}; for (const [c, m] of pairs || []) { const mode = c.modes.find((x) => x.name === m); if (!mode) throw new Error(`mock: collection ${c.name} has no mode ${m}`); out[c.id] = mode.modeId } return out }
+      this._modes = toIds(o.ownModes)
+      if (type === 'INSTANCE' && o.main && !o.main._raw) { if (o.modes) o.main.explicitVariableModes = Object.assign({}, o.main.explicitVariableModes || {}, toIds(o.modes)) } else Object.assign(this._modes, toIds(o.modes))
+      if (o.rawModes) Object.assign(this._modes, o.rawModes)
       this._reactions = o.reactions || []
       this._locked = !!o.locked
       this._rotation = o.rotation || 0
@@ -295,6 +330,12 @@ function makeWorld(opts = {}) {
     width: (n) => { ensureLayout(); return gw(n) },
     height: (n) => { ensureLayout(); return gh(n) },
     reactions: (n) => n._reactions,
+    explicitVariableModes: (n) => {
+      if (n._type !== 'INSTANCE' || !n._main || opts.modesNotInherited) return Object.assign({}, n._modes)
+      let fromMain = null
+      try { fromMain = n._main.explicitVariableModes } catch (e) { fromMain = null } // a main component that was deleted
+      return Object.assign({}, fromMain || {}, n._modes)
+    },
     key: (n) => n._key,
     layoutMode: (n) => n._layoutMode,
     layoutPositioning: (n) => n._layoutPositioning,
@@ -325,6 +366,8 @@ function makeWorld(opts = {}) {
     relativeTransform: (n) => { ensureLayout(); const a = (-n._rotation * Math.PI) / 180; const b = n._type === 'GROUP' ? groupBox(n) : n; const f = n._flipV ? -1 : 1; return [[Math.cos(a), -Math.sin(a) * f, b._x === undefined ? b.x : b._x], [Math.sin(a), Math.cos(a) * f, b._y === undefined ? b.y : b._y]] },
     selection: (n) => (n._sel[actor.split(':')[1] || 'A'] || []).filter((s) => !raw(s)._removed && pageOf(raw(s)) === n),
   }
+  // "The namespace must be at least 3 alphanumeric characters."
+  const namespace = (v, what) => { if (typeof v !== 'string' || !/^[A-Za-z0-9]{3,}$/.test(v)) throw new Error(`in ${what}: namespace must be at least 3 alphanumeric characters, received ${JSON.stringify(v)}`); return v }
   const str = (v, what) => { if (typeof v !== 'string') throw new Error(`in ${what}: Expected string, received ${typeof v}`); return v }
   const simple = (key, prop, validate) => (n, v) => { if (validate) validate(v); if (n[key] === v) return; n[key] = v; rec(n, 'PROPERTY_CHANGE', prop); touchLayout() }
   const SET = {
@@ -430,6 +473,32 @@ function makeWorld(opts = {}) {
     getPluginData: (n, k) => { str(k, 'getPluginData'); return n._data[k] || '' },
     setPluginData: (n, k, v) => { str(k, 'setPluginData'); str(v, 'setPluginData'); if ((n._data[k] || '') === v) return; n._data[k] = v; rec(n, 'PROPERTY_CHANGE', 'pluginData') },
     getPluginDataKeys: (n) => Object.keys(n._data).filter((k) => n._data[k] !== ''),
+    // Test helper, not Figma: what the plugin has stored under one of its keys, wherever it keeps it
+    // (shared plugin data now, private plugin data in earlier versions).
+    tt: (n, k) => n._shared['touchtargets\u0000' + TT_KEYS[k]] || n._data['tt-' + k] || '',
+    getSharedPluginData: (n, ns, k) => { namespace(ns, 'getSharedPluginData'); str(k, 'getSharedPluginData'); return n._shared[ns + '\u0000' + k] || '' },
+    setSharedPluginData: (n, ns, k, v) => {
+      namespace(ns, 'setSharedPluginData'); str(k, 'setSharedPluginData'); str(v, 'setSharedPluginData')
+      if (!k) throw new Error('in setSharedPluginData: key must not be empty')
+      const full = ns + '\u0000' + k
+      if ((n._shared[full] || '') === v) return
+      if (v === '') delete n._shared[full]; else n._shared[full] = v
+      rec(n, 'PROPERTY_CHANGE', 'pluginData')
+    },
+    getSharedPluginDataKeys: (n, ns) => { namespace(ns, 'getSharedPluginDataKeys'); return Object.keys(n._shared).filter((f) => f.indexOf(ns + '\u0000') === 0).map((f) => f.slice(ns.length + 1)) },
+    // A designer (or a library update) setting a mode on a layer. Figma's typings list no property name
+    // for this change, so by default nothing is reported; `modeChangeProp` makes the mock report it under a name.
+    setExplicitVariableModeForCollection: (n, c, modeId) => {
+      if (!c || typeof c !== 'object' || !collections.has(c.id)) throw new Error('in setExplicitVariableModeForCollection: expected a VariableCollection (ids throw with documentAccess dynamic-page)')
+      if (!c.modes.some((m) => m.modeId === modeId)) throw new Error('in setExplicitVariableModeForCollection: no such mode')
+      n._modes[c.id] = modeId
+      if (opts.modeChangeProp) rec(n, 'PROPERTY_CHANGE', opts.modeChangeProp)
+    },
+    clearExplicitVariableModeForCollection: (n, c) => {
+      if (!c || typeof c !== 'object') throw new Error('in clearExplicitVariableModeForCollection: expected a VariableCollection')
+      delete n._modes[c.id]
+      if (opts.modeChangeProp) rec(n, 'PROPERTY_CHANGE', opts.modeChangeProp)
+    },
     appendChild: (n, c) => M.insertChild(n, n._children.length, c),
     insertChild: (n, i, c) => attachNode(n, i, c, true),
     remove: (n) => {
@@ -449,16 +518,17 @@ function makeWorld(opts = {}) {
       touchLayout()
     },
     findChildren: (n, f) => n._children.map((c) => c._p).filter(f),
-    // Every descendant of the given types that carries all the given plugin-data keys.
+    // Every descendant of the given types that carries one of the given plugin-data keys.
     findAllWithCriteria: (n, criteria) => {
       const out = []
       const types = criteria && criteria.types
       const keys = (criteria && criteria.pluginData && criteria.pluginData.keys) || []
-      const walk = (t) => { for (const c of t._children || []) { if ((!types || types.includes(c._type)) && keys.every((k) => (c._data[k] || '') !== '')) out.push(c._p); walk(c) } }
+      // "with keys a or b": any one of them is enough
+      const walk = (t) => { for (const c of t._children || []) { if ((!types || types.includes(c._type)) && (!keys.length ? Object.keys(c._data).some((k) => c._data[k] !== '') : keys.some((k) => (c._data[k] || '') !== ''))) out.push(c._p); walk(c) } }
       walk(n)
       return out
     },
-    getMainComponentAsync: (n) => { if (n._mainHangs) return new Promise(() => {}); return later(() => { if (n._mainThrows) throw new Error('mock: could not load main component'); return n._main }) },
+    getMainComponentAsync: (n) => { stats.mainLookups++; if (n._mainHangs) return new Promise(() => {}); return later(() => { if (n._mainThrows) throw new Error('mock: could not load main component'); return n._main }) },
     on: (n, t, f) => { pageListeners.push({ page: n, plugin: actor.split(':')[1] || 'A', f }) },
     off: (n, t, f) => { const i = pageListeners.findIndex((l) => l.page === n && l.f === f); if (i >= 0) pageListeners.splice(i, 1) },
   }
@@ -529,6 +599,16 @@ function makeWorld(opts = {}) {
       getNodeByIdAsync: (id) => { if (popts.getNodeHangs) return new Promise(() => {}); return later(() => { const n = byId.get(id); return n ? n._p : null }) },
       createFrame: () => mk('FRAME', 'Frame'),
       createRectangle: () => mk('RECTANGLE', 'Rectangle'),
+      variables: {
+        getVariableCollectionById: () => { throw new Error('in getVariableCollectionById: Cannot call with documentAccess: dynamic-page. Use figma.variables.getVariableCollectionByIdAsync instead.') },
+        getVariableCollectionByIdAsync: (id) => {
+          if (typeof id !== 'string') throw new Error('in getVariableCollectionByIdAsync: Expected string')
+          const c = collections.get(id)
+          if (c) c.lookups++
+          if (c && c.hangs) return new Promise(() => {})
+          return later(() => { if (c && c.throws) throw new Error('mock: could not load collection'); return c ? { id: c.id, name: c.name, remote: c.remote, modes: c.modes.map((m) => Object.assign({}, m)) } : null })
+        },
+      },
       clientStorage: {
         getAsync: (k) => later(() => { if (popts.storageThrows) throw new Error('mock: storage unavailable'); return storage[k] }),
         setAsync: (k, v) => later(() => { if (popts.storageThrows) throw new Error('mock: storage unavailable'); storage[k] = v }),
@@ -592,7 +672,7 @@ function makeWorld(opts = {}) {
   /** Deep copy with new ids, plugin data included (what Figma's duplicate does). */
   function clone(n) {
     const r = raw(n)
-    const c = new N(r._type, r._name, { x: r._x, y: r._y, w: r._w, h: r._h, visible: r._visible, data: r._data, reactions: r._reactions, main: r._main, key: r._key, rotation: r._rotation })
+    const c = new N(r._type, r._name, { x: r._x, y: r._y, w: r._w, h: r._h, visible: r._visible, data: r._data, shared: r._shared, rawModes: r._modes, reactions: r._reactions, main: r._main, key: r._key, rotation: r._rotation })
     const cr = raw(c)
     for (const k of ['_layoutMode', '_layoutPositioning', '_sizingH', '_sizingV', '_minWidth', '_minHeight', '_itemSpacing', '_primaryAlign', '_counterAlign', '_padL', '_padR', '_padT', '_padB']) cr[k] = r[k]
     if (isAuto(cr)) autoFrames.add(cr)
@@ -614,7 +694,9 @@ function makeWorld(opts = {}) {
   const user = (fn, who = 'A') => { const prev = actor; actor = 'user:' + who; try { return fn() } finally { actor = prev } }
 
   return {
-    N, root, page, page2, byId, clock, run, step, user, clone, resurrect, addPlugin, plugins, uncaught, stats, raw,
+    N, root, page, page2, byId, clock, run, step, user, clone, resurrect, addPlugin, plugins, uncaught, stats, raw, collection, collections,
+    /** Stores a value where the current plugin keeps it (shared plugin data), without reporting a change. */
+    setTT: (node, k, v) => { const r = raw(node); if (v === '') delete r._shared['touchtargets\u0000' + TT_KEYS[k]]; else r._shared['touchtargets\u0000' + TT_KEYS[k]] = v },
     /** Puts a layer anywhere, even inside an instance (scene building; a designer filling a slot). */
     attach: (parent, child, index) => attachNode(raw(parent), index === undefined ? raw(parent)._children.length : index, child, false),
     overlays: allOverlays,

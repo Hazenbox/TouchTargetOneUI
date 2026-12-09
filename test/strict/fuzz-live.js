@@ -10,20 +10,32 @@ async function one(seed) {
   const rnd = rng(seed * 7919 + 13)
   const ri = (a, b) => Math.floor(a + rnd() * (b - a + 1))
   const pick = (a) => a[ri(0, a.length - 1)]
-  const W = makeWorld({ asyncDelay: seed % 3 === 0 ? 7 : 0, float32: !process.env.NOFLOAT && seed % 5 === 0, lenientRemoved: !!process.env.LENIENT })
+  const W = makeWorld({ modeChangeProp: ['explicitVariableModes', 'aNameFigmaMayUse', ''][seed % 3], modesNotInherited: seed % 7 === 0, asyncDelay: seed % 3 === 0 ? 7 : 0, float32: !process.env.NOFLOAT && seed % 5 === 0, lenientRemoved: !!process.env.LENIENT })
   const S = scene(W)
   // a second screen and a component set, so there is somewhere to move things
   const screen2 = new W.N('FRAME', 'Screen 2', { w: 390, h: 844, x: 2000, y: 0 }); W.page.appendChild(screen2)
   const extra = button(W, 'Extra', { w: 28, h: 28, x: 40, y: 40 }); screen2.appendChild(extra)
+  // the library's interaction-state collection, a control that has the mode but no state layer, and one more dropped into the slot
+  const interaction = W.collection('4 Interaction state', ['Idle', 'Hover', 'Pressed', 'Focus'], { remote: true })
+  const density = W.collection('6 Density', ['compact', 'default', 'open'], { remote: true })
+  const bare = (name, o) => { const n = new W.N('INSTANCE', name, Object.assign({ w: 24, h: 24, main: { key: 'k-bare', name: 'IconButton', parent: null }, modes: [[interaction, 'Idle'], [density, 'default']] }, o)); W.attach(n, new W.N('FRAME', 'ContentWrapper', { w: 16, h: 16 })); return n }
+  screen2.appendChild(bare('Bare', { x: 120, y: 40 }))
+  W.attach(S.slot, bare('Slotted', { x: 240, y: 70 }))
+  // a main component on the canvas with copies of it: setting a mode on it changes which layers are tappable
+  const local = new W.N('COMPONENT', 'Local', { w: 28, h: 28, x: 200, y: 200 }); screen2.appendChild(local)
+  for (let k = 0; k < 2; k++) { const copy = new W.N('INSTANCE', 'Local copy', { w: 28, h: 28, x: 200 + 40 * (k + 1), y: 200, main: local }); W.attach(copy, new W.N('FRAME', 'ContentWrapper', { w: 16, h: 16 })); (k ? S.screen : screen2).appendChild(copy) }
   const A = W.addPlugin('A'); await A.send('init')
   const log = []
   let pinned = null
-  const inInstance = (n) => { for (let p = n.parent; p; p = p.parent) if (p.type === 'INSTANCE') return true; return false }
+  // What sits in a slot is the designer's own; the rest of an instance cannot be edited.
+  const inInstance = (n) => { for (let p = n.parent; p; p = p.parent) { if (p.type === 'SLOT') return false; if (p.type === 'INSTANCE') return true } return false }
   const isOverlayish = (n) => { for (let p = n; p && p.type !== 'PAGE'; p = p.parent) if (p.getPluginData('tt-overlay')) return true; return false }
   const all = (pg) => { const out = []; const walk = (n) => { if (n.type !== 'PAGE') out.push(n); if (n.children) n.children.forEach(walk) }; walk(pg || W.page); return out }
   const designNodes = () => all().filter((n) => !isOverlayish(n))
   const editable = () => designNodes().filter((n) => !inInstance(n))
   const frames = () => editable().filter((n) => n.type === 'FRAME' || n.type === 'GROUP' || n.type === 'SECTION')
+  // The plugin pins the outermost selected layers: one selected inside another selected one is not pinned separately.
+  const outermost = (sel) => sel.filter((n) => { for (let p = n.parent; p; p = p.parent) if (sel.indexOf(p) >= 0) return false; return true })
   const ops = {
     move: () => { const n = pick(editable()); if (!n) return; W.user(() => { n.x = n.x + ri(-60, 60); n.y = n.y + ri(-60, 60) }); return `move ${n.name}` },
     resize: () => { const n = pick(editable().filter((x) => x.type !== 'GROUP')); if (!n) return; const w = pick([0.01, 8, 20, 44, 48, 100, 300, 330, 400]), h = pick([0.01, 8, 20, 44, 48, 100, 470, 500, 900]); W.user(() => n.resize(w, h)); return `resize ${n.name} ${w}x${h}` },
@@ -33,10 +45,12 @@ async function one(seed) {
     reparent: () => { const n = pick(editable()); const f = pick(frames().concat([W.page])); if (!n || !f) return; try { W.user(() => f.insertChild(ri(0, f.children.length), n)) } catch (e) { return } return `reparent ${n.name} -> ${f.name}` },
     dup: () => { const n = pick(editable()); if (!n || n.type === 'PAGE') return; const c = W.clone(n); const par = n.parent; try { W.user(() => { par.appendChild(c); if (c.type !== 'GROUP') { c.x = n.x + 30 } }) } catch (e) { return } return `duplicate ${n.name}` },
     reaction: () => { const n = pick(editable()); if (!n || n.type === 'SECTION') return; W.user(() => { n.reactions = n.reactions.length ? [] : [{ trigger: { type: pick(['ON_CLICK', 'ON_PRESS', 'ON_HOVER']) } }] }); return `reaction ${n.name}` },
-    layout: () => { const n = pick(editable().filter((x) => x.type === 'FRAME' && !x.getPluginData('tt-wrapper'))); if (!n) return; const m = pick(['HORIZONTAL', 'VERTICAL', 'NONE']); W.user(() => { n.layoutMode = m }); return `layoutMode ${n.name} ${m}` },
+    layout: () => { const n = pick(editable().filter((x) => x.type === 'FRAME' && !x.tt('wrapper'))); if (!n) return; const m = pick(['HORIZONTAL', 'VERTICAL', 'NONE']); W.user(() => { n.layoutMode = m }); return `layoutMode ${n.name} ${m}` },
+    // A designer can only set a mode on the layer they have selected.
+    mode: async () => { const n = pick(designNodes().filter((x) => x.type === 'INSTANCE' || x.type === 'FRAME' || x.type === 'COMPONENT')); if (!n) return; const c = pick([interaction, interaction, density]); const on = rnd() < 0.6; await A.select([n], 0); W.user(() => (on ? n.setExplicitVariableModeForCollection(c, pick(c.modes).modeId) : n.clearExplicitVariableModeForCollection(c))); return `${on ? 'set' : 'clear'} ${c.name} mode on ${n.name}` },
     rotate: () => { const n = pick(editable().filter((x) => x.type !== 'GROUP' && x.type !== 'SECTION')); if (!n) return; W.user(() => { n.rotation = pick([0, 0, 15, 90, -45]) }); return `rotate ${n.name}` },
     select: async () => { const k = ri(0, 2); const sel = []; for (let i = 0; i < k; i++) { const n = pick(designNodes()); if (n && sel.indexOf(n) < 0) sel.push(n) } await A.select(sel, ri(0, 300)); return `select [${sel.map((n) => n.name)}]` },
-    show: async () => { await W.run(700); const sel = A.selection().filter((n) => !n.getPluginData('tt-overlay')); const was = A.state().overlayOn; A.raw({ type: 'tt:overlay' }); pinned = was || !sel.length ? null : sel; return `press Show/Hide (was ${was ? 'on' : 'off'}) with [${sel.map((n) => n.name)}]` },
+    show: async () => { await W.run(700); const sel = A.selection().filter((n) => !n.getPluginData('tt-overlay')); const was = A.state().overlayOn; A.raw({ type: 'tt:overlay' }); pinned = was || !sel.length ? null : outermost(sel); return `press Show/Hide (was ${was ? 'on' : 'off'}) with [${sel.map((n) => n.name)}]` },
     size: async () => { const v = pick(['ios', 'android', '']); A.raw({ type: 'tt:size', value: v }); return `size ${v}` },
     mark: async () => { const v = pick(['yes', 'no', '']); const c = rnd() < 0.4; A.raw({ type: 'tt:mark', value: v, component: c }); return `mark ${v} component=${c}` },
     apply: async () => { A.raw({ type: 'tt:apply' }); return 'Add' },
@@ -46,7 +60,7 @@ async function one(seed) {
     page: async () => { await A.switchPage(W.page2, ri(0, 200)); await A.switchPage(W.page, ri(0, 200)); pinned = null; return 'page away and back' },
     wait: async () => { const ms = pick([0, 5, 30, 61, 200, 900, 1600, 4200]); await W.run(ms); return `wait ${ms}` },
   }
-  const weights = { move: 8, resize: 4, rename: 3, toggle: 3, del: 2, reparent: 4, dup: 2, reaction: 2, layout: 2, rotate: 1, select: 6, show: 5, size: 2, mark: 3, apply: 2, remove: 2, undoRect: 2, undoOverlay: 1, page: 1, wait: 10 }
+  const weights = { move: 8, resize: 4, rename: 3, toggle: 3, del: 2, reparent: 4, dup: 2, reaction: 2, layout: 2, mode: 4, rotate: 1, select: 6, show: 5, size: 2, mark: 3, apply: 2, remove: 2, undoRect: 2, undoOverlay: 1, page: 1, wait: 10 }
   const bag = []; for (const k of Object.keys(weights)) for (let i = 0; i < weights[k]; i++) bag.push(k)
   const problems = []
   if (rnd() < 0.85) {
@@ -62,6 +76,8 @@ async function one(seed) {
     await W.run(ri(0, 40))
     if (A.errors().length || W.uncaught.length) { problems.push(`error after "${what}": ${A.errors().concat(W.uncaught.map((e) => 'uncaught ' + e.message)).join(' | ')}`); break }
   }
+  // The designer clicks away at the end: that is when a mode change Figma did not report is noticed.
+  await A.select([], 0)
   await W.run(20000)
   if (!problems.length && (A.errors().length || W.uncaught.length)) problems.push('error while settling: ' + A.errors().concat(W.uncaught.map((e) => 'uncaught ' + e.message)).join(' | '))
   if (W.timers() !== 0) problems.push(`not at rest: ${W.timers()} timers still pending after 20 s`)

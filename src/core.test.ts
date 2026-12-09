@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { LayerLike, Rect, bottom, contains, divide, expand, firstPlatform, hasDirectStateLayer, hasStateLayer, isStateLayerName, overlapArea, resolveTargets, right, statusOf } from './core'
+import { LayerLike, Rect, bottom, contains, divide, expand, firstPlatform, hasDirectStateLayer, hasStateLayer, isInteractionCollection, isStateLayerName, overlapArea, resolveTargets, right, statusOf } from './core'
 
 const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 0.001, `${a} is not ${b}`)
 
@@ -31,6 +31,30 @@ test('state layer names in any spelling', () => {
 test('a component with a state layer is tappable', () => {
   const button = layer('Button', 'INSTANCE', [layer('State layer', 'RECTANGLE'), layer('Label', 'TEXT')])
   assert.ok(hasStateLayer(button))
+})
+
+test('the interaction-state collection is recognised by name, or by its modes', () => {
+  const oneUi = ['Idle', 'Hover', 'Pressed', 'Focus']
+  for (const n of ['4 Interaction state', 'Interaction States', 'interaction-state', 'InteractionState', '04_interaction_states', 'interactionstate']) {
+    assert.ok(isInteractionCollection(n, []), n)
+  }
+  // Named something else: the modes decide.
+  assert.ok(isInteractionCollection('States', oneUi))
+  assert.ok(isInteractionCollection('State', ['auto (idle)', 'hovered', 'pressed']))
+  // The library's other collections are not it, whatever they hold.
+  for (const [n, modes] of [
+    ['1 Appearance', ['primary', 'secondary', 'neutral']],
+    ['2 Fill emphasis', ['bold', 'subtle', 'ghost']],
+    ['4.5 Disabled', ['false', 'true']],
+    ['6 Density', ['compact', 'default', 'open']],
+    ['7 Platform', ['mobile', 'tablet', 'desktop']],
+    ['02 Colour Mode', ['light', 'dark']],
+    ['Interactions', ['on', 'off']],
+    ['State of the art', ['a', 'b']],
+    ['Press', ['pressed', 'released']],
+  ] as [string, string[]][]) {
+    assert.ok(!isInteractionCollection(n, modes), n)
+  }
 })
 
 test('the state layer may sit a few frames deep, or be a nested instance itself', () => {

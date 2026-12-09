@@ -1,14 +1,70 @@
-import { Platform, Rect, Status, TargetIn, TargetOut, contains, expand, firstPlatform, fmt, hasDirectStateLayer, hasStateLayer, isStateLayerName, overlapArea, resolveTargets } from './core'
+import { Platform, Rect, Status, TargetIn, TargetOut, contains, expand, firstPlatform, fmt, hasDirectStateLayer, hasStateLayer, isInteractionCollection, isStateLayerName, overlapArea, resolveTargets } from './core'
 
 // ---------------------------------------------------------------------------
 // Keys and sizes
 // ---------------------------------------------------------------------------
 
-const KEY_OVERLAY = 'tt-overlay' // on the overlay frame
-const KEY_WRAPPER = 'tt-wrapper' // on an applied container
-const KEY_MARK = 'tt-mark' // 'yes' | 'no' on a layer the designer marked by hand
-const KEY_COMPONENTS = 'tt-components' // on the document: component key -> 'yes' | 'no'
-const KEY_PLATFORM = 'tt-platform' // 'ios' | 'android' on a layer; layers inside it follow
+const KEY_OVERLAY = 'tt-overlay' // on the overlay frame (private to this plugin: it only matters while the plugin runs)
+
+/**
+ * What the designer chose is stored as shared plugin data, so it does not depend on this
+ * plugin's id: it survives the plugin being published under a new id, and another plugin
+ * (the Jio OneUI plugin) can read it. Earlier versions stored it privately under `old`;
+ * that is still read, and moved over the next time the value is written.
+ */
+const SHARED = 'touchtargets'
+interface DataKey {
+  shared: string
+  old: string
+}
+const KEY_WRAPPER: DataKey = { shared: 'container', old: 'tt-wrapper' } // on an applied container
+const KEY_MARK: DataKey = { shared: 'mark', old: 'tt-mark' } // 'yes' | 'no' on a layer the designer marked by hand
+const KEY_COMPONENTS: DataKey = { shared: 'components', old: 'tt-components' } // on the document: component key -> 'yes' | 'no'
+const KEY_PLATFORM: DataKey = { shared: 'platform', old: 'tt-platform' } // 'ios' | 'android' on a layer; layers inside it follow
+
+function readData(node: BaseNode, key: DataKey): string {
+  const v = node.getSharedPluginData(SHARED, key.shared)
+  return v !== '' ? v : node.getPluginData(key.old)
+}
+
+/**
+ * Copies what an earlier version stored privately on this page (and on the document) into
+ * shared data, so it no longer depends on the plugin's id. Done when a page is opened.
+ * Layers that are part of a component instance are left as they are: they follow their
+ * component, and are still read from the old place.
+ */
+function moveOldChoices(): void {
+  const copy = (node: BaseNode, key: DataKey) => {
+    const old = node.getPluginData(key.old)
+    if (old !== '' && node.getSharedPluginData(SHARED, key.shared) === '') node.setSharedPluginData(SHARED, key.shared, old)
+  }
+  try {
+    copy(figma.root, KEY_COMPONENTS)
+  } catch (e) {
+    // Still read from the old place.
+  }
+  const keys = [KEY_MARK, KEY_PLATFORM, KEY_WRAPPER]
+  let nodes: SceneNode[] = []
+  try {
+    nodes = figma.currentPage.findAllWithCriteria({ pluginData: { keys: keys.map((k) => k.old) } })
+  } catch (e) {
+    return
+  }
+  for (const n of nodes) {
+    try {
+      if (isGone(n) || lockedInInstance(n)) continue
+      for (const k of keys) copy(n, k)
+    } catch (e) {
+      // This layer is still read from the old place.
+    }
+  }
+}
+
+/** Writes a choice ('' clears it). The copy an earlier version left is cleared too, or it would come back as the fallback. */
+function writeData(node: BaseNode, key: DataKey, value: string): void {
+  node.setSharedPluginData(SHARED, key.shared, value)
+  if (node.getPluginData(key.old) !== '') node.setPluginData(key.old, '')
+}
 
 /**
  * The two target sizes, as each platform documents them:
@@ -106,7 +162,7 @@ function takeNotes(): string {
 
 function ownPlatform(node: BaseNode): Platform | '' {
   if (node.type === 'DOCUMENT' || node.type === 'PAGE') return ''
-  const v = node.getPluginData(KEY_PLATFORM)
+  const v = readData(node, KEY_PLATFORM)
   return v === 'ios' || v === 'android' ? v : ''
 }
 
@@ -143,7 +199,7 @@ function minFor(node: SceneNode, memo?: PlatformMemo): number {
 // Finding tappable layers
 // ---------------------------------------------------------------------------
 
-type Reason = 'state' | 'prototype' | 'marked' | 'component'
+type Reason = 'state' | 'mode' | 'prototype' | 'marked' | 'component'
 
 interface Found {
   node: SceneNode
@@ -152,13 +208,159 @@ interface Found {
   wrapper: FrameNode | null
 }
 
-function hasInstanceAncestor(node: BaseNode): boolean {
-  let p = node.parent
-  while (p) {
+/** A Figma slot: the place in a component where the designer drops their own content. */
+const isSlot = (node: BaseNode) => (node.type as string) === 'SLOT'
+
+/**
+ * True when a layer is part of a component instance, where Figma lets nothing be moved or
+ * wrapped. Content the designer dropped into a slot is their own, although the slot itself
+ * sits in an instance: that is not locked.
+ */
+function lockedInInstance(node: BaseNode): boolean {
+  for (let p = node.parent; p; p = p.parent) {
+    if (isSlot(p)) return false
     if (p.type === 'INSTANCE') return true
-    p = p.parent
   }
   return false
+}
+
+/** True when a layer sits in a slot that belongs to an instance (Figma may still refuse a change there, in a nested instance). */
+function inSlotOfInstance(node: BaseNode): boolean {
+  let slot = false
+  for (let p = node.parent; p; p = p.parent) {
+    if (isSlot(p)) slot = true
+    else if (slot && p.type === 'INSTANCE') return true
+  }
+  return false
+}
+
+/**
+ * Variable collections asked about during this look: id -> is it the interaction-state collection?
+ * Emptied before each look, so a renamed collection or a library that has just loaded is seen.
+ */
+let interactionById = new Map<string, boolean>()
+/** The last real answer for each collection: used when Figma does not answer this time, so known controls do not vanish. */
+const interactionLastKnown = new Map<string, boolean>()
+let interactionAt = 0
+/** After a collection lookup timed out, further ones are skipped until this time. Separate from the wait on components. */
+let collectionsSlowUntil = 0
+function forgetCollections(olderThan: number): void {
+  if (Date.now() - interactionAt < olderThan) return
+  interactionById = new Map()
+  interactionAt = Date.now()
+}
+
+async function isInteractionId(id: string): Promise<boolean> {
+  const known = interactionById.get(id)
+  if (known !== undefined) return known
+  const before = interactionLastKnown.get(id) === true
+  if (Date.now() < collectionsSlowUntil) {
+    // Figma stopped answering a moment ago: do not wait again for each collection, and say so.
+    notes.push(slowNote())
+    return before
+  }
+  interface Answer {
+    c: VariableCollection | null
+    failed: boolean
+  }
+  let answer: Answer | null
+  try {
+    answer = await bounded<Answer | null>(
+      figma.variables.getVariableCollectionByIdAsync(id).then(
+        (c) => ({ c, failed: false }),
+        () => ({ c: null, failed: true }),
+      ),
+      null,
+    )
+  } catch (e) {
+    answer = { c: null, failed: true }
+  }
+  if (!answer) {
+    // No answer in time. Unknown is not "no": go by the last real answer, and ask again next time.
+    collectionsSlowUntil = Date.now() + 30000
+    notes.push(slowNote())
+    return before
+  }
+  if (answer.failed) {
+    notes.push(overlayOn ? 'Figma could not read a variable collection, so some layers may be missing. Press Hide, then Show, to look again.' : 'Figma could not read a variable collection. Try again in a moment.')
+    // Remembered for this look only, so each layer does not ask again.
+    interactionById.set(id, before)
+    return before
+  }
+  const found = !!answer.c && isInteractionCollection(answer.c.name, answer.c.modes.map((m) => m.name))
+  interactionById.set(id, found)
+  interactionLastKnown.set(id, found)
+  return found
+}
+
+async function anyInteraction(ids: readonly string[]): Promise<boolean> {
+  for (const id of ids) if (await isInteractionId(id)) return true
+  return false
+}
+
+function modeIds(node: BaseNode | null): string[] {
+  if (!node || !('explicitVariableModes' in node)) return []
+  const modes = node.explicitVariableModes
+  return modes ? Object.keys(modes) : []
+}
+
+/**
+ * For a copy of a component that reports no interaction mode itself: does its main component
+ * (or the set that component is a variant of) carry one? Figma is expected to report a
+ * component's modes on its copies, but that is not taken on trust, and a mode set on a whole
+ * set of variants is never reported on a copy. Asked once per copy and kept until the next
+ * Show, a page change, or a change to that copy.
+ */
+const mainModeById = new Map<string, boolean>()
+
+/** The modes on the set a variant belongs to. */
+function setModeIds(component: BaseNode): string[] {
+  const set = component.parent
+  return set && set.type === 'COMPONENT_SET' ? modeIds(set) : []
+}
+
+/**
+ * True when the layer is marked as interactive by an interaction-state mode (idle, hover,
+ * pressed, focus): set on the layer itself, or, for a copy, on its main component.
+ * Some controls have no "State layer" inside and are marked only this way.
+ */
+async function hasInteractionMode(node: SceneNode): Promise<boolean> {
+  if (await anyInteraction(modeIds(node))) return true
+  if (node.type === 'COMPONENT') return anyInteraction(setModeIds(node))
+  if (node.type !== 'INSTANCE') return false
+  const known = mainModeById.get(node.id)
+  if (known !== undefined) return known
+  // Figma stopped answering a moment ago (the designer has been told): do not wait for each copy in turn.
+  if (Date.now() < slowUntil) return false
+  interface Answer {
+    main: ComponentNode | null
+  }
+  let answer: Answer | null
+  try {
+    answer = await bounded<Answer | null>(
+      node.getMainComponentAsync().then(
+        (main) => ({ main }),
+        () => ({ main: null }),
+      ),
+      null,
+      8000,
+      slowNote,
+    )
+  } catch (e) {
+    answer = { main: null }
+  }
+  // No answer in time: unknown, so it is asked again on the next look.
+  if (!answer) return false
+  let yes = false
+  try {
+    // A component that cannot be reached (a library that is gone) has nothing more to say than its copy did.
+    if (answer.main) yes = await anyInteraction(modeIds(answer.main).concat(setModeIds(answer.main)))
+  } catch (e) {
+    yes = false
+  }
+  if (mainModeById.size > 50000) mainModeById.clear()
+  mainModeById.set(node.id, yes)
+  return yes
 }
 
 function hasTapReaction(node: SceneNode): boolean {
@@ -182,7 +384,7 @@ let componentMarks: { [key: string]: 'yes' | 'no' } = {}
 
 let componentMarksRaw = ''
 function loadComponentMarks(): void {
-  const raw = figma.root.getPluginData(KEY_COMPONENTS) || '{}'
+  const raw = readData(figma.root, KEY_COMPONENTS) || '{}'
   if (raw === componentMarksRaw) return
   componentMarksRaw = raw
   cache = null // which layers are tappable may have changed
@@ -258,13 +460,17 @@ async function autoReason(node: SceneNode, anyComponentMarks: boolean): Promise<
     const owner = ownerComponent(node)
     if (!owner || isScreenSized(owner)) return 'state'
   }
+  // The library's other mark: an interaction-state mode set on the component. Some controls
+  // (an icon button, a text button) have no layer called "State layer" at all.
+  // Only components and their copies: a designer sets a mode on a plain frame to preview its contents in a state.
+  if (isComponent && !isScreenSized(node) && (await hasInteractionMode(node))) return 'mode'
   // "Tap anywhere" on a whole screen is navigation, not a control.
   if (hasTapReaction(node) && !isScreenSized(node)) return 'prototype'
   return null
 }
 
 function isWrapper(node: BaseNode | null): node is FrameNode {
-  return !!node && node.type === 'FRAME' && node.getPluginData(KEY_WRAPPER) !== ''
+  return !!node && node.type === 'FRAME' && readData(node, KEY_WRAPPER) !== ''
 }
 
 /** Lets Figma handle input for a moment. A long scan would otherwise freeze the canvas. */
@@ -273,6 +479,8 @@ const breathe = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 async function collect(roots: readonly SceneNode[], visited?: Set<string>, sawInstance?: { yes: boolean }): Promise<Found[]> {
   const found: Found[] = []
   const anyComponentMarks = Object.keys(componentMarks).length > 0
+  // Each look asks about variable collections afresh: an answer from an earlier look may be out of date.
+  forgetCollections(0)
   let steps = 0
 
   async function walk(node: SceneNode, insideInstance: boolean): Promise<void> {
@@ -287,7 +495,7 @@ async function collect(roots: readonly SceneNode[], visited?: Set<string>, sawIn
       if (sawInstance && node.type === 'INSTANCE') sawInstance.yes = true
 
       if (!isWrapper(node)) {
-        const mark = node.getPluginData(KEY_MARK)
+        const mark = readData(node, KEY_MARK)
         const reason: Reason | null = mark === 'yes' ? 'marked' : mark === 'no' ? null : await autoReason(node, anyComponentMarks)
         const box = node.absoluteBoundingBox
         if (reason && box && box.width > 0 && box.height > 0) {
@@ -301,14 +509,15 @@ async function collect(roots: readonly SceneNode[], visited?: Set<string>, sawIn
       throw e
     }
     if (children) {
-      const inside = insideInstance || node.type === 'INSTANCE'
+      // What sits in a slot was put there by the designer: it is not locked, whatever is above the slot.
+      const inside = isSlot(node) ? false : insideInstance || node.type === 'INSTANCE'
       for (const child of children) await walk(child, inside)
     }
   }
 
   for (const root of roots) {
     if (isGone(root)) continue
-    await walk(root, hasInstanceAncestor(root))
+    await walk(root, lockedInInstance(root))
   }
   // A layer can also vanish after it was found, while the rest was being looked at.
   // And a layer reached through two selected roots counts once.
@@ -563,7 +772,7 @@ async function scan(mode: ScanMode): Promise<Scan> {
       e.screenTop = ctx.screenTop
       e.inScope = inScope(e.f.node)
       e.f.wrapper = isWrapper(e.f.node.parent) ? e.f.node.parent : null
-      e.f.insideInstance = hasInstanceAncestor(e.f.node)
+      e.f.insideInstance = lockedInInstance(e.f.node)
     }
     // A frame moved into a section has new parents: they matter from now on.
     c.around = aroundOf(roots, c.contexts)
@@ -911,6 +1120,7 @@ function canHoldWrapper(parent: BaseNode | null): parent is BaseNode & ChildrenM
   if (!parent) return false
   return (
     parent.type === 'FRAME' ||
+    isSlot(parent) ||
     parent.type === 'GROUP' ||
     parent.type === 'COMPONENT' ||
     parent.type === 'SECTION' ||
@@ -975,6 +1185,14 @@ async function applyContainers(found: Found[], roots: readonly SceneNode[]): Pro
       return null
     }
   })
+  const holds = (outer: SceneNode, inner: SceneNode): boolean => {
+    try {
+      for (let p = inner.parent; p; p = p.parent) if (p === outer || p.id === outer.id) return true
+    } catch (e) {
+      // a layer deleted meanwhile
+    }
+    return false
+  }
   const crowded = (i: number): boolean => {
     const mine = wanted[i]
     if (!mine) return false
@@ -983,7 +1201,10 @@ async function applyContainers(found: Found[], roots: readonly SceneNode[]): Pro
       if (j === i || !other) continue
       // A layer inside another tappable layer (a remove button in a chip) is meant to overlap it.
       if (contains(other, mine) || contains(mine, other)) continue
-      if (overlapArea(mine, other) > 0) return true
+      if (overlapArea(mine, other) <= 0) continue
+      // The same holds when the inner layer's target pokes out of the outer one (a 16 px button at the edge of a 28 px chip).
+      if (holds(found[i].node, found[j].node) || holds(found[j].node, found[i].node)) continue
+      return true
     }
     return false
   }
@@ -1072,15 +1293,18 @@ async function applyContainers(found: Found[], roots: readonly SceneNode[]): Pro
         sized = setSizing(node, saved.h, saved.v) && sized
         if (saved.abs) wrapper.layoutPositioning = 'ABSOLUTE'
         // Constraints only mean something inside a frame; on the page or in a section there is nothing to pin to.
-        if (saved.c && (parent.type === 'FRAME' || parent.type === 'COMPONENT')) wrapper.constraints = saved.c
+        if (saved.c && (parent.type === 'FRAME' || parent.type === 'COMPONENT' || isSlot(parent))) wrapper.constraints = saved.c
         wrapper.x = x - (wrapper.width - w) / 2
         wrapper.y = y - (wrapper.height - h) / 2
       }
-      wrapper.setPluginData(KEY_WRAPPER, JSON.stringify(saved))
+      writeData(wrapper, KEY_WRAPPER, JSON.stringify(saved))
       res.wrapped++
       if (!sized) res.sizingLost++
     } catch (e) {
-      if (!res.reason) res.reason = e instanceof Error ? e.message : String(e)
+      const why = e instanceof Error ? e.message : String(e)
+      // A slot in a nested instance can be closed to changes after all: that is "inside an instance", not a fault.
+      const refused = inSlotOfInstance(node) && /instance/i.test(why)
+      if (!refused && !res.reason) res.reason = why
       // Put the layer back exactly as it was and drop the half-built container.
       let restored = true
       try {
@@ -1094,8 +1318,9 @@ async function applyContainers(found: Found[], roots: readonly SceneNode[]): Pro
       } catch (e2) {
         restored = false
       }
-      if (restored) res.failed++
-      else res.broken++
+      if (!restored) res.broken++
+      else if (refused) res.insideInstance++
+      else res.failed++
     }
   }
   return res
@@ -1111,7 +1336,7 @@ function restore(node: SceneNode, saved: Saved, flow: boolean, abs: boolean, x: 
   if (abs && 'layoutPositioning' in node) node.layoutPositioning = 'ABSOLUTE'
   // Outside an auto-layout flow nothing can "fill": fall back to a fixed size there.
   const sized = setSizing(node, saved.h === 'FILL' ? 'FIXED' : saved.h, saved.v === 'FILL' ? 'FIXED' : saved.v)
-  if (saved.c && 'constraints' in node && node.parent && (node.parent.type === 'FRAME' || node.parent.type === 'COMPONENT')) node.constraints = saved.c
+  if (saved.c && 'constraints' in node && node.parent && (node.parent.type === 'FRAME' || node.parent.type === 'COMPONENT' || isSlot(node.parent))) node.constraints = saved.c
   node.x = x
   node.y = y
   return sized
@@ -1121,7 +1346,7 @@ function restore(node: SceneNode, saved: Saved, flow: boolean, abs: boolean, x: 
 function syncContainers(roots: readonly SceneNode[]): { changed: number; stuck: number } {
   const res = { changed: 0, stuck: 0 }
   const visit = (n: SceneNode) => {
-    if (isWrapper(n) && n.children.length === 1 && !hasInstanceAncestor(n)) {
+    if (isWrapper(n) && n.children.length === 1 && !lockedInInstance(n)) {
       const child = n.children[0]
       const min = minFor(child)
       if (n.minWidth !== min || n.minHeight !== min) {
@@ -1194,7 +1419,7 @@ async function removeContainers(roots: readonly SceneNode[]): Promise<RemoveResu
     seen.add(wrapper.id)
     const parent = wrapper.parent
     if (!parent) continue
-    if (hasInstanceAncestor(wrapper)) {
+    if (lockedInInstance(wrapper)) {
       res.insideInstance++
       continue
     }
@@ -1211,7 +1436,7 @@ async function removeContainers(roots: readonly SceneNode[]): Promise<RemoveResu
     const child = wrapper.children[0]
     let saved: Saved
     try {
-      saved = JSON.parse(wrapper.getPluginData(KEY_WRAPPER)) as Saved
+      saved = JSON.parse(readData(wrapper, KEY_WRAPPER)) as Saved
       if (!saved || typeof saved !== 'object') throw new Error('unreadable')
     } catch (e) {
       // Older or edited data: go by how the container is sized now.
@@ -1233,6 +1458,11 @@ async function removeContainers(roots: readonly SceneNode[]): Promise<RemoveResu
     try {
       parent.insertChild(index, child)
     } catch (e) {
+      // A slot in a nested instance can be closed to changes after all: the same answer Add gives.
+      if (inSlotOfInstance(wrapper) && /instance/i.test(e instanceof Error ? e.message : String(e))) {
+        res.insideInstance++
+        continue
+      }
       note(e)
       res.failed++
       continue
@@ -1279,7 +1509,7 @@ async function markSelection(value: 'yes' | 'no' | '', wholeComponent: boolean):
       if (names.indexOf(c.name) < 0) names.push(c.name)
     }
     if (!names.length) return sel.length === 1 ? 'The selected layer is not a component.' : 'None of the selected layers is a component.'
-    figma.root.setPluginData(KEY_COMPONENTS, JSON.stringify(componentMarks))
+    writeData(figma.root, KEY_COMPONENTS, JSON.stringify(componentMarks))
     componentMarksRaw = ''
     loadComponentMarks()
     const which = `every "${names.join('", "')}" in this file`
@@ -1291,7 +1521,7 @@ async function markSelection(value: 'yes' | 'no' | '', wholeComponent: boolean):
   let done = 0
   for (const n of sel) {
     try {
-      n.setPluginData(KEY_MARK, value)
+      writeData(n, KEY_MARK, value)
       done++
     } catch (e) {
       // Counted below.
@@ -1342,6 +1572,7 @@ async function selectedState() {
   }
   try {
     loadComponentMarks()
+    forgetCollections(3000)
     const sel = currentSelection()
     const first = sel[0]
     // The Size picker works on the selection, or on the pinned frame when nothing is selected.
@@ -1358,7 +1589,7 @@ async function selectedState() {
       state.platformAuto = inheritedPlatform(sizeFirst)
     }
     if (!first) return state
-    const marks = some(sel).map((n) => n.getPluginData(KEY_MARK))
+    const marks = some(sel).map((n) => readData(n, KEY_MARK))
     state.mark = marks.every((v) => v === marks[0]) ? marks[0] : 'mixed'
     state.auto = (await autoReason(first, Object.keys(componentMarks).length > 0)) ? 'tappable' : 'not tappable'
     const c = await componentOf(first)
@@ -1390,7 +1621,7 @@ async function setPlatform(value: Platform | ''): Promise<string> {
   const changed: SceneNode[] = []
   for (const n of targets) {
     try {
-      n.setPluginData(KEY_PLATFORM, value)
+      writeData(n, KEY_PLATFORM, value)
       changed.push(n)
       done++
     } catch (e) {
@@ -1498,6 +1729,8 @@ async function handle(msg: { type: string; [k: string]: unknown }): Promise<void
         earlierSessions = []
       }
       removeLeftoverOverlays()
+      moveOldChoices()
+      watchSelection()
       await refresh('')
       break
     }
@@ -1544,6 +1777,7 @@ async function handle(msg: { type: string; [k: string]: unknown }): Promise<void
       }
       // Pin: from here on the targets stay on this frame until Hide is pressed.
       pinned = roots.slice()
+      mainModeById.clear() // a fresh Show asks every component again
       overlayOn = true
       epoch++
       try {
@@ -1700,8 +1934,42 @@ figma.ui.onmessage = (msg: { type: string; [k: string]: unknown }) => {
   enqueue(msg)
 }
 
+/**
+ * The variable modes on the selected layers, as they were when selected. Figma does not list
+ * a mode change among the changes it reports, and a mode can only be set on a selected layer:
+ * so when the selection moves on, the modes are compared and the targets looked at again if one changed.
+ */
+let watchedModes: { node: SceneNode; modes: string }[] = []
+function modesOf(node: SceneNode): string {
+  try {
+    if (isGone(node) || !('explicitVariableModes' in node)) return ''
+    const m = node.explicitVariableModes || {}
+    return Object.keys(m)
+      .sort()
+      .map((k) => `${k}=${m[k]}`)
+      .join(';')
+  } catch (e) {
+    return ''
+  }
+}
+function watchSelection(): void {
+  let sel: readonly SceneNode[] = []
+  try {
+    sel = figma.currentPage.selection.slice(0, 50)
+  } catch (e) {
+    sel = []
+  }
+  watchedModes = sel.map((node) => ({ node, modes: modesOf(node) }))
+}
+
 let selectionTimer: number | undefined
 figma.on('selectionchange', () => {
+  if (overlayOn && watchedModes.some((w) => !isGone(w.node) && modesOf(w.node) !== w.modes)) {
+    pending.any = true
+    pending.full = true
+    scheduleLive()
+  }
+  watchSelection()
   if (selectionTimer !== undefined) clearTimeout(selectionTimer)
   // Targets are pinned and do not follow the selection: only the pickers need updating.
   selectionTimer = setTimeout(() => enqueue({ type: 'tt:selected' }), 200) as unknown as number
@@ -1714,6 +1982,8 @@ const STRUCTURAL: { [property: string]: true } = {
   name: true,
   visible: true,
   pluginData: true,
+  // Not in Figma's list of reported properties today; here in case a mode change is reported under its own name.
+  explicitVariableModes: true,
   reactions: true,
   type: true,
   componentProperties: true,
@@ -1862,6 +2132,8 @@ function classify(event: NodeChangeEvent): void {
       continue
     }
     const node = c.node
+    // Whatever changed on this layer, what was learned about its component is asked again.
+    mainModeById.delete(c.id)
     // A teammate's plugin drawing its own targets is not a change to the design.
     if (c.origin === 'REMOTE' && !node.removed) {
       try {
@@ -1936,6 +2208,7 @@ function watchCurrentPage(): void {
 watchCurrentPage()
 
 figma.on('currentpagechange', () => {
+  mainModeById.clear()
   overlayOn = false
   pinned = null
   cache = null
@@ -1953,6 +2226,12 @@ figma.on('currentpagechange', () => {
   }
   try {
     watchCurrentPage()
+  } catch (e) {
+    report(e)
+  }
+  try {
+    moveOldChoices()
+    watchSelection()
   } catch (e) {
     report(e)
   }

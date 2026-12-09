@@ -48,6 +48,18 @@
   function hasDirectStateLayer(node) {
     return (node.children || []).some((c) => isStateLayerName(c.name));
   }
+  function wordsOf(name) {
+    return name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  }
+  function isInteractionCollection(name, modeNames) {
+    const w = wordsOf(name);
+    for (let i = 0; i < w.length; i++) {
+      if (w[i] === "interactionstate" || w[i] === "interactionstates") return true;
+      if (w[i] === "interaction" && (w[i + 1] === "state" || w[i + 1] === "states")) return true;
+    }
+    const has = (options) => modeNames.some((m) => wordsOf(m).some((x) => options.indexOf(x) >= 0));
+    return has(["hover", "hovered"]) && has(["pressed", "press"]);
+  }
   function contains(outer, inner) {
     return inner.x >= outer.x - EPS && inner.y >= outer.y - EPS && right(inner) <= right(outer) + EPS && bottom(inner) <= bottom(outer) + EPS;
   }
@@ -232,10 +244,43 @@
 
   // src/code.ts
   var KEY_OVERLAY = "tt-overlay";
-  var KEY_WRAPPER = "tt-wrapper";
-  var KEY_MARK = "tt-mark";
-  var KEY_COMPONENTS = "tt-components";
-  var KEY_PLATFORM = "tt-platform";
+  var SHARED = "touchtargets";
+  var KEY_WRAPPER = { shared: "container", old: "tt-wrapper" };
+  var KEY_MARK = { shared: "mark", old: "tt-mark" };
+  var KEY_COMPONENTS = { shared: "components", old: "tt-components" };
+  var KEY_PLATFORM = { shared: "platform", old: "tt-platform" };
+  function readData(node, key) {
+    const v = node.getSharedPluginData(SHARED, key.shared);
+    return v !== "" ? v : node.getPluginData(key.old);
+  }
+  function moveOldChoices() {
+    const copy = (node, key) => {
+      const old = node.getPluginData(key.old);
+      if (old !== "" && node.getSharedPluginData(SHARED, key.shared) === "") node.setSharedPluginData(SHARED, key.shared, old);
+    };
+    try {
+      copy(figma.root, KEY_COMPONENTS);
+    } catch (e) {
+    }
+    const keys = [KEY_MARK, KEY_PLATFORM, KEY_WRAPPER];
+    let nodes = [];
+    try {
+      nodes = figma.currentPage.findAllWithCriteria({ pluginData: { keys: keys.map((k) => k.old) } });
+    } catch (e) {
+      return;
+    }
+    for (const n of nodes) {
+      try {
+        if (isGone(n) || lockedInInstance(n)) continue;
+        for (const k of keys) copy(n, k);
+      } catch (e) {
+      }
+    }
+  }
+  function writeData(node, key, value) {
+    node.setSharedPluginData(SHARED, key.shared, value);
+    if (node.getPluginData(key.old) !== "") node.setPluginData(key.old, "");
+  }
   var SIZES = { ios: 44, android: 48 };
   var DEFAULT_PLATFORM = "ios";
   var FLOOR = 24;
@@ -296,7 +341,7 @@
   }
   function ownPlatform(node) {
     if (node.type === "DOCUMENT" || node.type === "PAGE") return "";
-    const v = node.getPluginData(KEY_PLATFORM);
+    const v = readData(node, KEY_PLATFORM);
     return v === "ios" || v === "android" ? v : "";
   }
   function inheritedPlatform(node) {
@@ -320,13 +365,111 @@
     if (!memo) return SIZES[platformFor(node)];
     return SIZES[ownPlatform(node) || inheritedWithMemo(node, memo)];
   }
-  function hasInstanceAncestor(node) {
-    let p = node.parent;
-    while (p) {
+  var isSlot = (node) => node.type === "SLOT";
+  function lockedInInstance(node) {
+    for (let p = node.parent; p; p = p.parent) {
+      if (isSlot(p)) return false;
       if (p.type === "INSTANCE") return true;
-      p = p.parent;
     }
     return false;
+  }
+  function inSlotOfInstance(node) {
+    let slot = false;
+    for (let p = node.parent; p; p = p.parent) {
+      if (isSlot(p)) slot = true;
+      else if (slot && p.type === "INSTANCE") return true;
+    }
+    return false;
+  }
+  var interactionById = /* @__PURE__ */ new Map();
+  var interactionLastKnown = /* @__PURE__ */ new Map();
+  var interactionAt = 0;
+  var collectionsSlowUntil = 0;
+  function forgetCollections(olderThan) {
+    if (Date.now() - interactionAt < olderThan) return;
+    interactionById = /* @__PURE__ */ new Map();
+    interactionAt = Date.now();
+  }
+  async function isInteractionId(id) {
+    const known = interactionById.get(id);
+    if (known !== void 0) return known;
+    const before = interactionLastKnown.get(id) === true;
+    if (Date.now() < collectionsSlowUntil) {
+      notes.push(slowNote());
+      return before;
+    }
+    let answer;
+    try {
+      answer = await bounded(
+        figma.variables.getVariableCollectionByIdAsync(id).then(
+          (c) => ({ c, failed: false }),
+          () => ({ c: null, failed: true })
+        ),
+        null
+      );
+    } catch (e) {
+      answer = { c: null, failed: true };
+    }
+    if (!answer) {
+      collectionsSlowUntil = Date.now() + 3e4;
+      notes.push(slowNote());
+      return before;
+    }
+    if (answer.failed) {
+      notes.push(overlayOn ? "Figma could not read a variable collection, so some layers may be missing. Press Hide, then Show, to look again." : "Figma could not read a variable collection. Try again in a moment.");
+      interactionById.set(id, before);
+      return before;
+    }
+    const found = !!answer.c && isInteractionCollection(answer.c.name, answer.c.modes.map((m) => m.name));
+    interactionById.set(id, found);
+    interactionLastKnown.set(id, found);
+    return found;
+  }
+  async function anyInteraction(ids) {
+    for (const id of ids) if (await isInteractionId(id)) return true;
+    return false;
+  }
+  function modeIds(node) {
+    if (!node || !("explicitVariableModes" in node)) return [];
+    const modes = node.explicitVariableModes;
+    return modes ? Object.keys(modes) : [];
+  }
+  var mainModeById = /* @__PURE__ */ new Map();
+  function setModeIds(component) {
+    const set = component.parent;
+    return set && set.type === "COMPONENT_SET" ? modeIds(set) : [];
+  }
+  async function hasInteractionMode(node) {
+    if (await anyInteraction(modeIds(node))) return true;
+    if (node.type === "COMPONENT") return anyInteraction(setModeIds(node));
+    if (node.type !== "INSTANCE") return false;
+    const known = mainModeById.get(node.id);
+    if (known !== void 0) return known;
+    if (Date.now() < slowUntil) return false;
+    let answer;
+    try {
+      answer = await bounded(
+        node.getMainComponentAsync().then(
+          (main) => ({ main }),
+          () => ({ main: null })
+        ),
+        null,
+        8e3,
+        slowNote
+      );
+    } catch (e) {
+      answer = { main: null };
+    }
+    if (!answer) return false;
+    let yes = false;
+    try {
+      if (answer.main) yes = await anyInteraction(modeIds(answer.main).concat(setModeIds(answer.main)));
+    } catch (e) {
+      yes = false;
+    }
+    if (mainModeById.size > 5e4) mainModeById.clear();
+    mainModeById.set(node.id, yes);
+    return yes;
   }
   function hasTapReaction(node) {
     if (!("reactions" in node)) return false;
@@ -343,7 +486,7 @@
   var componentMarks = {};
   var componentMarksRaw = "";
   function loadComponentMarks() {
-    const raw = figma.root.getPluginData(KEY_COMPONENTS) || "{}";
+    const raw = readData(figma.root, KEY_COMPONENTS) || "{}";
     if (raw === componentMarksRaw) return;
     componentMarksRaw = raw;
     cache = null;
@@ -402,16 +545,18 @@
       const owner = ownerComponent(node);
       if (!owner || isScreenSized(owner)) return "state";
     }
+    if (isComponent && !isScreenSized(node) && await hasInteractionMode(node)) return "mode";
     if (hasTapReaction(node) && !isScreenSized(node)) return "prototype";
     return null;
   }
   function isWrapper(node) {
-    return !!node && node.type === "FRAME" && node.getPluginData(KEY_WRAPPER) !== "";
+    return !!node && node.type === "FRAME" && readData(node, KEY_WRAPPER) !== "";
   }
   var breathe = () => new Promise((resolve) => setTimeout(resolve, 0));
   async function collect(roots, visited, sawInstance) {
     const found = [];
     const anyComponentMarks = Object.keys(componentMarks).length > 0;
+    forgetCollections(0);
     let steps = 0;
     async function walk(node, insideInstance) {
       if (++steps % 400 === 0) await breathe();
@@ -423,7 +568,7 @@
         if (visited) visited.add(node.id);
         if (sawInstance && node.type === "INSTANCE") sawInstance.yes = true;
         if (!isWrapper(node)) {
-          const mark = node.getPluginData(KEY_MARK);
+          const mark = readData(node, KEY_MARK);
           const reason = mark === "yes" ? "marked" : mark === "no" ? null : await autoReason(node, anyComponentMarks);
           const box = node.absoluteBoundingBox;
           if (reason && box && box.width > 0 && box.height > 0) {
@@ -436,13 +581,13 @@
         throw e;
       }
       if (children) {
-        const inside = insideInstance || node.type === "INSTANCE";
+        const inside = isSlot(node) ? false : insideInstance || node.type === "INSTANCE";
         for (const child of children) await walk(child, inside);
       }
     }
     for (const root of roots) {
       if (isGone(root)) continue;
-      await walk(root, hasInstanceAncestor(root));
+      await walk(root, lockedInInstance(root));
     }
     const once = /* @__PURE__ */ new Set();
     return found.filter((f) => {
@@ -599,7 +744,7 @@
         e.screenTop = ctx.screenTop;
         e.inScope = inScope(e.f.node);
         e.f.wrapper = isWrapper(e.f.node.parent) ? e.f.node.parent : null;
-        e.f.insideInstance = hasInstanceAncestor(e.f.node);
+        e.f.insideInstance = lockedInInstance(e.f.node);
       }
       c.around = aroundOf(roots, c.contexts);
       c.inside = insideOf(roots, c.contexts);
@@ -844,7 +989,7 @@
   }
   function canHoldWrapper(parent) {
     if (!parent) return false;
-    return parent.type === "FRAME" || parent.type === "GROUP" || parent.type === "COMPONENT" || parent.type === "SECTION" || parent.type === "PAGE";
+    return parent.type === "FRAME" || isSlot(parent) || parent.type === "GROUP" || parent.type === "COMPONENT" || parent.type === "SECTION" || parent.type === "PAGE";
   }
   function flowDirection(node) {
     if (!node || !("layoutMode" in node)) return null;
@@ -891,6 +1036,13 @@
         return null;
       }
     });
+    const holds = (outer, inner) => {
+      try {
+        for (let p = inner.parent; p; p = p.parent) if (p === outer || p.id === outer.id) return true;
+      } catch (e) {
+      }
+      return false;
+    };
     const crowded = (i) => {
       const mine = wanted[i];
       if (!mine) return false;
@@ -898,7 +1050,9 @@
         const other = wanted[j];
         if (j === i || !other) continue;
         if (contains(other, mine) || contains(mine, other)) continue;
-        if (overlapArea(mine, other) > 0) return true;
+        if (overlapArea(mine, other) <= 0) continue;
+        if (holds(found[i].node, found[j].node) || holds(found[j].node, found[i].node)) continue;
+        return true;
       }
       return false;
     };
@@ -970,15 +1124,17 @@
         } else {
           sized = setSizing(node, saved.h, saved.v) && sized;
           if (saved.abs) wrapper.layoutPositioning = "ABSOLUTE";
-          if (saved.c && (parent.type === "FRAME" || parent.type === "COMPONENT")) wrapper.constraints = saved.c;
+          if (saved.c && (parent.type === "FRAME" || parent.type === "COMPONENT" || isSlot(parent))) wrapper.constraints = saved.c;
           wrapper.x = x - (wrapper.width - w) / 2;
           wrapper.y = y - (wrapper.height - h) / 2;
         }
-        wrapper.setPluginData(KEY_WRAPPER, JSON.stringify(saved));
+        writeData(wrapper, KEY_WRAPPER, JSON.stringify(saved));
         res.wrapped++;
         if (!sized) res.sizingLost++;
       } catch (e) {
-        if (!res.reason) res.reason = e instanceof Error ? e.message : String(e);
+        const why = e instanceof Error ? e.message : String(e);
+        const refused = inSlotOfInstance(node) && /instance/i.test(why);
+        if (!refused && !res.reason) res.reason = why;
         let restored = true;
         try {
           if (wrapper && !wrapper.removed) {
@@ -991,8 +1147,9 @@
         } catch (e2) {
           restored = false;
         }
-        if (restored) res.failed++;
-        else res.broken++;
+        if (!restored) res.broken++;
+        else if (refused) res.insideInstance++;
+        else res.failed++;
       }
     }
     return res;
@@ -1001,7 +1158,7 @@
     if (flow) return setSizing(node, saved.h, saved.v);
     if (abs && "layoutPositioning" in node) node.layoutPositioning = "ABSOLUTE";
     const sized = setSizing(node, saved.h === "FILL" ? "FIXED" : saved.h, saved.v === "FILL" ? "FIXED" : saved.v);
-    if (saved.c && "constraints" in node && node.parent && (node.parent.type === "FRAME" || node.parent.type === "COMPONENT")) node.constraints = saved.c;
+    if (saved.c && "constraints" in node && node.parent && (node.parent.type === "FRAME" || node.parent.type === "COMPONENT" || isSlot(node.parent))) node.constraints = saved.c;
     node.x = x;
     node.y = y;
     return sized;
@@ -1009,7 +1166,7 @@
   function syncContainers(roots) {
     const res = { changed: 0, stuck: 0 };
     const visit = (n) => {
-      if (isWrapper(n) && n.children.length === 1 && !hasInstanceAncestor(n)) {
+      if (isWrapper(n) && n.children.length === 1 && !lockedInInstance(n)) {
         const child = n.children[0];
         const min = minFor(child);
         if (n.minWidth !== min || n.minHeight !== min) {
@@ -1060,7 +1217,7 @@
       seen.add(wrapper.id);
       const parent = wrapper.parent;
       if (!parent) continue;
-      if (hasInstanceAncestor(wrapper)) {
+      if (lockedInInstance(wrapper)) {
         res.insideInstance++;
         continue;
       }
@@ -1076,7 +1233,7 @@
       const child = wrapper.children[0];
       let saved;
       try {
-        saved = JSON.parse(wrapper.getPluginData(KEY_WRAPPER));
+        saved = JSON.parse(readData(wrapper, KEY_WRAPPER));
         if (!saved || typeof saved !== "object") throw new Error("unreadable");
       } catch (e) {
         saved = {
@@ -1096,6 +1253,10 @@
       try {
         parent.insertChild(index, child);
       } catch (e) {
+        if (inSlotOfInstance(wrapper) && /instance/i.test(e instanceof Error ? e.message : String(e))) {
+          res.insideInstance++;
+          continue;
+        }
         note(e);
         res.failed++;
         continue;
@@ -1133,7 +1294,7 @@
         if (names.indexOf(c.name) < 0) names.push(c.name);
       }
       if (!names.length) return sel.length === 1 ? "The selected layer is not a component." : "None of the selected layers is a component.";
-      figma.root.setPluginData(KEY_COMPONENTS, JSON.stringify(componentMarks));
+      writeData(figma.root, KEY_COMPONENTS, JSON.stringify(componentMarks));
       componentMarksRaw = "";
       loadComponentMarks();
       const which2 = `every "${names.join('", "')}" in this file`;
@@ -1144,7 +1305,7 @@
     let done = 0;
     for (const n of sel) {
       try {
-        n.setPluginData(KEY_MARK, value);
+        writeData(n, KEY_MARK, value);
         done++;
       } catch (e) {
       }
@@ -1184,6 +1345,7 @@
     };
     try {
       loadComponentMarks();
+      forgetCollections(3e3);
       const sel = currentSelection();
       const first = sel[0];
       const sizeTargets = await sizeRoots();
@@ -1198,7 +1360,7 @@
         state.platformAuto = inheritedPlatform(sizeFirst);
       }
       if (!first) return state;
-      const marks = some(sel).map((n) => n.getPluginData(KEY_MARK));
+      const marks = some(sel).map((n) => readData(n, KEY_MARK));
       state.mark = marks.every((v) => v === marks[0]) ? marks[0] : "mixed";
       state.auto = await autoReason(first, Object.keys(componentMarks).length > 0) ? "tappable" : "not tappable";
       const c = await componentOf(first);
@@ -1226,7 +1388,7 @@
     const changed = [];
     for (const n of targets) {
       try {
-        n.setPluginData(KEY_PLATFORM, value);
+        writeData(n, KEY_PLATFORM, value);
         changed.push(n);
         done++;
       } catch (e) {
@@ -1313,6 +1475,8 @@
           earlierSessions = [];
         }
         removeLeftoverOverlays();
+        moveOldChoices();
+        watchSelection();
         await refresh("");
         break;
       }
@@ -1357,6 +1521,7 @@
           break;
         }
         pinned = roots.slice();
+        mainModeById.clear();
         overlayOn = true;
         epoch++;
         try {
@@ -1495,8 +1660,33 @@
     }
     enqueue(msg);
   };
+  var watchedModes = [];
+  function modesOf(node) {
+    try {
+      if (isGone(node) || !("explicitVariableModes" in node)) return "";
+      const m = node.explicitVariableModes || {};
+      return Object.keys(m).sort().map((k) => `${k}=${m[k]}`).join(";");
+    } catch (e) {
+      return "";
+    }
+  }
+  function watchSelection() {
+    let sel = [];
+    try {
+      sel = figma.currentPage.selection.slice(0, 50);
+    } catch (e) {
+      sel = [];
+    }
+    watchedModes = sel.map((node) => ({ node, modes: modesOf(node) }));
+  }
   var selectionTimer;
   figma.on("selectionchange", () => {
+    if (overlayOn && watchedModes.some((w) => !isGone(w.node) && modesOf(w.node) !== w.modes)) {
+      pending.any = true;
+      pending.full = true;
+      scheduleLive();
+    }
+    watchSelection();
     if (selectionTimer !== void 0) clearTimeout(selectionTimer);
     selectionTimer = setTimeout(() => enqueue({ type: "tt:selected" }), 200);
   });
@@ -1504,6 +1694,8 @@
     name: true,
     visible: true,
     pluginData: true,
+    // Not in Figma's list of reported properties today; here in case a mode change is reported under its own name.
+    explicitVariableModes: true,
     reactions: true,
     type: true,
     componentProperties: true,
@@ -1620,6 +1812,7 @@
         continue;
       }
       const node = c.node;
+      mainModeById.delete(c.id);
       if (c.origin === "REMOTE" && !node.removed) {
         try {
           if (isOverlayLayer(node)) continue;
@@ -1683,6 +1876,7 @@
   }
   watchCurrentPage();
   figma.on("currentpagechange", () => {
+    mainModeById.clear();
     overlayOn = false;
     pinned = null;
     cache = null;
@@ -1699,6 +1893,12 @@
     }
     try {
       watchCurrentPage();
+    } catch (e) {
+      report(e);
+    }
+    try {
+      moveOldChoices();
+      watchSelection();
     } catch (e) {
       report(e);
     }

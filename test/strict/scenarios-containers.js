@@ -12,7 +12,7 @@ function design(root) {
   return out
 }
 const diff = (a, b) => { const d = []; for (let i = 0; i < Math.max(a.length, b.length); i++) if (a[i] !== b[i]) d.push({ was: a[i] && a[i].trim(), now: b[i] && b[i].trim() }); return d.slice(0, 3) }
-const wrappersIn = (root) => { const w = []; const walk = (n) => { if (n.getPluginData('tt-wrapper')) w.push(n); if (n.children && n.type !== 'INSTANCE') n.children.forEach(walk) }; walk(root); return w }
+const wrappersIn = (root) => { const w = []; const walk = (n) => { if (n.tt('wrapper')) w.push(n); if (n.children && n.type !== 'INSTANCE') n.children.forEach(walk) }; walk(root); return w }
 const absOf = (n) => { const b = n.absoluteBoundingBox; return [r2(b.x), r2(b.y), r2(b.width), r2(b.height)] }
 
 function freeScene(W) {
@@ -90,7 +90,7 @@ function flowScene(W) {
     const W = makeWorld(); const S = freeScene(W); const A = W.addPlugin('A'); await A.send('init')
     const before = design(S.screen)
     await A.select([S.screen, S.a]); await A.send('apply')
-    const depth = (() => { let d = 0; for (let p = S.a.parent; p && p.getPluginData('tt-wrapper'); p = p.parent) d++; return d })()
+    const depth = (() => { let d = 0; for (let p = S.a.parent; p && p.tt('wrapper'); p = p.parent) d++; return d })()
     report('frame + a layer inside it selected: the layer gets one container', depth === 1, `"${S.a.name}" is wrapped ${depth} times; message: ${A.message()}`)
     await A.send('remove')
     report('  ...Remove still restores the design', diff(before, design(S.screen)).length === 0, diff(before, design(S.screen)))
@@ -113,9 +113,9 @@ function flowScene(W) {
       'the container dragged into another frame': (w) => { const f = new W.N('FRAME', 'Elsewhere', { w: 100, h: 100, x: 250, y: 500 }); S.screen.appendChild(f); f.appendChild(w); w.x = 10; w.y = 10 },
       'the container turned into auto-layout parent child (parent gets auto layout)': (w) => { S.screen.layoutMode = 'VERTICAL' },
       'the container duplicated': (w) => { const c = W.clone(w); S.screen.appendChild(c); c.x = 300; c.y = 700 },
-      'the stored note on the container damaged (null)': (w) => W.raw(w)._data['tt-wrapper'] = 'null',
-      'the stored note on the container damaged (text)': (w) => W.raw(w)._data['tt-wrapper'] = 'x',
-      'the stored note on the container damaged ({})': (w) => W.raw(w)._data['tt-wrapper'] = '{}',
+      'the stored note on the container damaged (null)': (w) => W.setTT(w, 'wrapper', 'null'),
+      'the stored note on the container damaged (text)': (w) => W.setTT(w, 'wrapper', 'x'),
+      'the stored note on the container damaged ({})': (w) => W.setTT(w, 'wrapper', '{}'),
     }
     for (const [label, edit] of Object.entries(edits)) {
       const W2 = makeWorld(); const S2 = freeScene(W2); const A2 = W2.addPlugin('A'); await A2.send('init')
@@ -149,7 +149,7 @@ function flowScene(W) {
     await A.select([screen]); await A.send('apply')
     report('layer inside an instance: skipped with a reason, instance untouched', /0 containers added/.test(A.message()) && /inside a component/.test(A.message()) && health(W, A, 'inst'), A.message())
     await A.select([comp]); await A.send('apply')
-    report('main component selected on purpose: wrapped', /^1 container added/.test(A.message()) && inner.parent.getPluginData('tt-wrapper') !== '', A.message())
+    report('main component selected on purpose: wrapped', /^1 container added/.test(A.message()) && inner.parent.tt('wrapper') !== '', A.message())
     // an instance now carries a copy of the container: Remove on the instance must not throw
     const inst2 = W.clone(comp); W.raw(inst2)._type = 'INSTANCE'; W.raw(inst2)._main = comp; W.user(() => screen.appendChild(inst2))
     await A.select([screen]); await A.send('remove'); await A.send('size', { value: 'android' }); await A.send('apply'); await A.send('overlay'); await W.run(3000)

@@ -56,7 +56,7 @@ const rect = (W, name) => W.rectsOf().find((r) => r.name.indexOf(name + ' ·') =
     await A.select([S.screen]); await A.send('overlay')
     await A.switchPage(W.page2, 500)
     await A.send('overlay'); await A.send('apply'); await A.send('size', { value: 'android' })
-    report('after a page switch with nothing selected there: actions ask for a selection, old page untouched', /Select a frame first/.test(A.message()) && !A.state().overlayOn && W.overlays(W.page).length === 0 && S.screen.getPluginData('tt-platform') === '' && health(W, A, 'page2'), [A.message(), S.screen.getPluginData('tt-platform')])
+    report('after a page switch with nothing selected there: actions ask for a selection, old page untouched', /Select a frame first/.test(A.message()) && !A.state().overlayOn && W.overlays(W.page).length === 0 && S.screen.tt('platform') === '' && health(W, A, 'page2'), [A.message(), S.screen.tt('platform')])
     await A.select([s2]); await A.send('overlay'); await W.run(2000)
     report('  Show on the new page works and follows edits there', W.overlays(W.page2).length === 1 && W.rectsOf(W.page2).length === 1)
     W.user(() => { b.x = 200 }); await W.run(3000)

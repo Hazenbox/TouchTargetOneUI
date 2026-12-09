@@ -79,7 +79,7 @@ function bigScreen(W, layers, tappables) {
     A.raw({ type: 'tt:overlay' }); A.raw({ type: 'tt:apply' }); A.raw({ type: 'tt:overlay' }); A.raw({ type: 'tt:remove' }); A.raw({ type: 'tt:overlay' })
     W.user(() => S.send.remove())
     await W.run(10000)
-    const wr = []; const walk = (n) => { if (n.getPluginData('tt-wrapper')) wr.push(n); (n.children || []).forEach(walk) }; walk(S.screen)
+    const wr = []; const walk = (n) => { if (n.tt('wrapper')) wr.push(n); (n.children || []).forEach(walk) }; walk(S.screen)
     report('Show, Add, Hide, Remove, Show queued together with a delete: no error, no container left, targets on', A.errors().length === 0 && wr.length === 0 && A.state().overlayOn && W.overlays().length === 1, { errors: A.errors(), wrappers: wr.length, on: A.state().overlayOn })
   }
   summary()

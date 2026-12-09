@@ -117,6 +117,32 @@ export function hasDirectStateLayer(node: LayerLike): boolean {
   return (node.children || []).some((c) => isStateLayerName(c.name))
 }
 
+/** Splits a name into lower-case words: "4 Interaction state", "interaction-states" and "InteractionState" all give the same words. */
+function wordsOf(name: string): string[] {
+  return name
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean)
+}
+
+/**
+ * True for the variable collection a library uses for interaction states: the one whose modes
+ * are idle, hover, pressed, focus. A component with a mode of this collection set on it is
+ * interactive, even when it has no layer called "State layer".
+ * Recognised by its name ("Interaction state", "interaction-states") or, when it is named
+ * something else, by its modes: it must have both a hover and a pressed mode.
+ */
+export function isInteractionCollection(name: string, modeNames: readonly string[]): boolean {
+  const w = wordsOf(name)
+  for (let i = 0; i < w.length; i++) {
+    if (w[i] === 'interactionstate' || w[i] === 'interactionstates') return true
+    if (w[i] === 'interaction' && (w[i + 1] === 'state' || w[i + 1] === 'states')) return true
+  }
+  const has = (options: string[]) => modeNames.some((m) => wordsOf(m).some((x) => options.indexOf(x) >= 0))
+  return has(['hover', 'hovered']) && has(['pressed', 'press'])
+}
+
 export function contains(outer: Rect, inner: Rect): boolean {
   return (
     inner.x >= outer.x - EPS &&
