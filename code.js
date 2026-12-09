@@ -1,6 +1,8 @@
 "use strict";
 (() => {
   var __defProp = Object.defineProperty;
+  var __defProps = Object.defineProperties;
+  var __getOwnPropDescs = Object.getOwnPropertyDescriptors;
   var __getOwnPropSymbols = Object.getOwnPropertySymbols;
   var __hasOwnProp = Object.prototype.hasOwnProperty;
   var __propIsEnum = Object.prototype.propertyIsEnumerable;
@@ -16,6 +18,7 @@
       }
     return a;
   };
+  var __spreadProps = (a, b) => __defProps(a, __getOwnPropDescs(b));
 
   // src/core.ts
   var EPS = 0.01;
@@ -26,7 +29,12 @@
     return fallback;
   }
   function isStateLayerName(name) {
-    return name.toLowerCase().replace(/[^a-z0-9]/g, "").indexOf("statelayer") >= 0;
+    const w = name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+    for (let i = 0; i < w.length; i++) {
+      if (w[i] === "statelayer") return true;
+      if (w[i] === "state" && w[i + 1] === "layer") return true;
+    }
+    return false;
   }
   function hasStateLayer(node) {
     const stack = (node.children || []).slice();
@@ -103,24 +111,51 @@
         h
       };
     };
+    const reach = work.map((w) => ({
+      x0: w.base.x - (w.w - w.base.w),
+      x1: right(w.base) + (w.w - w.base.w),
+      y0: w.base.y - (w.h - w.base.h),
+      y1: bottom(w.base) + (w.h - w.base.h)
+    }));
+    const order = items.map((_, i) => i).sort((p, q) => reach[p].x0 - reach[q].x0);
+    const near = [];
+    for (let i = 0; i < order.length; i++) {
+      const a = order[i];
+      for (let j = i + 1; j < order.length; j++) {
+        const b = order[j];
+        if (reach[b].x0 > reach[a].x1 + EPS) break;
+        if (reach[b].y0 > reach[a].y1 + EPS || reach[a].y0 > reach[b].y1 + EPS) continue;
+        if ((items[a].group || "") !== (items[b].group || "")) continue;
+        near.push(a < b ? [a, b] : [b, a]);
+      }
+    }
     for (let round = 0; round < 12; round++) {
       work.forEach(place);
       const pairs = [];
-      for (let a = 0; a < items.length; a++) {
-        for (let b = a + 1; b < items.length; b++) {
-          if ((items[a].group || "") !== (items[b].group || "")) continue;
-          const va = work[a].base;
-          const vb = work[b].base;
-          if (contains(va, vb) || contains(vb, va)) continue;
-          if (overlapArea(work[a].rect, work[b].rect) <= overlapArea(items[a].visual, items[b].visual) + EPS) continue;
-          const gx = Math.max(vb.x - right(va), va.x - right(vb));
-          const gy = Math.max(vb.y - bottom(va), va.y - bottom(vb));
-          pairs.push({ a, b, axis: gx >= gy ? "x" : "y", gap: Math.max(gx, gy) });
-        }
+      for (const [a, b] of near) {
+        const va = work[a].base;
+        const vb = work[b].base;
+        if (contains(va, vb) || contains(vb, va)) continue;
+        if (overlapArea(work[a].rect, work[b].rect) <= overlapArea(items[a].visual, items[b].visual) + EPS) continue;
+        const gx = Math.max(vb.x - right(va), va.x - right(vb));
+        const gy = Math.max(vb.y - bottom(va), va.y - bottom(vb));
+        pairs.push({ a, b, axis: gx >= gy ? "x" : "y", gap: Math.max(gx, gy) });
       }
       if (!pairs.length) break;
-      pairs.sort((p, q) => p.gap - q.gap);
-      const before = work.map((w) => `${w.loX},${w.hiX},${w.loY},${w.hiY}`).join("|");
+      pairs.sort((p, q) => p.gap - q.gap || p.a - q.a || p.b - q.b);
+      let tightened = false;
+      const lower = (w, key, v) => {
+        if (v < w[key]) {
+          w[key] = v;
+          tightened = true;
+        }
+      };
+      const raise = (w, key, v) => {
+        if (v > w[key]) {
+          w[key] = v;
+          tightened = true;
+        }
+      };
       for (const p of pairs) {
         const va = work[p.a].base;
         const vb = work[p.b].base;
@@ -128,28 +163,25 @@
           const first = va.x <= vb.x ? work[p.a] : work[p.b];
           const second = first === work[p.a] ? work[p.b] : work[p.a];
           const line = divide(right(first.base), second.base.x, (first.w - first.base.w) / 2, (second.w - second.base.w) / 2);
-          first.hiX = Math.min(first.hiX, Math.max(line, right(first.base)));
-          second.loX = Math.max(second.loX, Math.min(line, second.base.x));
+          lower(first, "hiX", Math.max(line, right(first.base)));
+          raise(second, "loX", Math.min(line, second.base.x));
         } else {
           const first = va.y <= vb.y ? work[p.a] : work[p.b];
           const second = first === work[p.a] ? work[p.b] : work[p.a];
           const line = divide(bottom(first.base), second.base.y, (first.h - first.base.h) / 2, (second.h - second.base.h) / 2);
-          first.hiY = Math.min(first.hiY, Math.max(line, bottom(first.base)));
-          second.loY = Math.max(second.loY, Math.min(line, second.base.y));
+          lower(first, "hiY", Math.max(line, bottom(first.base)));
+          raise(second, "loY", Math.min(line, second.base.y));
         }
       }
-      if (work.map((w) => `${w.loX},${w.hiX},${w.loY},${w.hiY}`).join("|") === before) break;
+      if (!tightened) break;
     }
     work.forEach(place);
     const overlapping = items.map(() => false);
-    for (let a = 0; a < items.length; a++) {
-      for (let b = a + 1; b < items.length; b++) {
-        if ((items[a].group || "") !== (items[b].group || "")) continue;
-        const va = work[a].base;
-        const vb = work[b].base;
-        if (contains(va, vb) || contains(vb, va)) continue;
-        if (overlapArea(work[a].rect, work[b].rect) > overlapArea(items[a].visual, items[b].visual) + EPS) overlapping[a] = overlapping[b] = true;
-      }
+    for (const [a, b] of near) {
+      const va = work[a].base;
+      const vb = work[b].base;
+      if (contains(va, vb) || contains(vb, va)) continue;
+      if (overlapArea(work[a].rect, work[b].rect) > overlapArea(items[a].visual, items[b].visual) + EPS) overlapping[a] = overlapping[b] = true;
     }
     return items.map((it, i) => {
       const wk = work[i];
@@ -210,6 +242,58 @@
   var SESSION = `s${Date.now().toString(36)}${Math.floor(Math.random() * 1e9).toString(36)}`;
   var SESSIONS_KEY = "touch-target-sessions-v1";
   var earlierSessions = [];
+  var isSessionTag = (x) => typeof x === "string" && /^s[a-z0-9]{8,}$/.test(x);
+  function isGoneError(e) {
+    const text = e instanceof Error ? e.message : String(e);
+    return /does not exist|has been removed|was removed|no longer exists|removed node/i.test(text);
+  }
+  function isGone(node) {
+    if (!node) return true;
+    try {
+      return node.removed;
+    } catch (e) {
+      return true;
+    }
+  }
+  function bounded(work, fallback, ms = 8e3, note) {
+    return new Promise((resolve) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          if (note) {
+            notes.push(note());
+            slowUntil = Date.now() + 3e4;
+          }
+          resolve(fallback);
+        }
+      }, ms);
+      work.then(
+        (v) => {
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            resolve(v);
+          }
+        },
+        () => {
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            resolve(fallback);
+          }
+        }
+      );
+    });
+  }
+  var slowUntil = 0;
+  var slowNote = () => overlayOn ? "Figma was slow to answer, so some layers may be missing. Press Hide, then Show, to look again." : "Figma was slow to answer. Try again in a moment.";
+  var notes = [];
+  function takeNotes() {
+    const unique = notes.filter((n, i) => notes.indexOf(n) === i);
+    notes.length = 0;
+    return unique.join(" ");
+  }
   function ownPlatform(node) {
     if (node.type === "DOCUMENT" || node.type === "PAGE") return "";
     const v = node.getPluginData(KEY_PLATFORM);
@@ -263,17 +347,29 @@
     if (raw === componentMarksRaw) return;
     componentMarksRaw = raw;
     cache = null;
+    const clean = {};
+    let readable = true;
     try {
-      componentMarks = JSON.parse(raw);
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        for (const k of Object.keys(parsed)) if (parsed[k] === "yes" || parsed[k] === "no") clean[k] = parsed[k];
+      } else {
+        readable = false;
+      }
     } catch (e) {
-      componentMarks = {};
+      readable = false;
     }
+    if (!readable) notes.push('The saved "This component" choices could not be read, so they are not applied.');
+    componentMarks = clean;
   }
   async function componentOf(node) {
     try {
+      if (node.type === "COMPONENT_SET") return { key: node.key, name: node.name };
       let main = null;
-      if (node.type === "INSTANCE") main = await node.getMainComponentAsync();
-      else if (node.type === "COMPONENT") main = node;
+      if (node.type === "INSTANCE") {
+        if (Date.now() < slowUntil) return null;
+        main = await bounded(node.getMainComponentAsync(), null, 8e3, slowNote);
+      } else if (node.type === "COMPONENT") main = node;
       if (!main) return null;
       const set = main.parent && main.parent.type === "COMPONENT_SET" ? main.parent : null;
       return set ? { key: set.key, name: set.name } : { key: main.key, name: main.name };
@@ -291,15 +387,16 @@
     return null;
   }
   async function autoReason(node, anyComponentMarks) {
-    if (node.type === "COMPONENT_SET" || node.type === "SECTION" || isScreen(node)) return null;
+    if (node.type === "COMPONENT_SET" || node.type === "SECTION") return null;
     const isComponent = node.type === "INSTANCE" || node.type === "COMPONENT";
-    if (node.type !== "COMPONENT" && isStateLayerName(node.name)) return null;
     if (isComponent && anyComponentMarks) {
       const c = await componentOf(node);
       const forComponent = c ? componentMarks[c.key] : void 0;
       if (forComponent === "yes") return "component";
       if (forComponent === "no") return null;
     }
+    if (isScreen(node)) return null;
+    if (node.type !== "COMPONENT" && isStateLayerName(node.name)) return null;
     if (isComponent && !isScreenSized(node) && hasStateLayer(node)) return "state";
     if (node.type === "FRAME" && hasDirectStateLayer(node)) {
       const owner = ownerComponent(node);
@@ -312,38 +409,49 @@
     return !!node && node.type === "FRAME" && node.getPluginData(KEY_WRAPPER) !== "";
   }
   var breathe = () => new Promise((resolve) => setTimeout(resolve, 0));
-  async function collect(roots, visited) {
+  async function collect(roots, visited, sawInstance) {
     const found = [];
     const anyComponentMarks = Object.keys(componentMarks).length > 0;
     let steps = 0;
     async function walk(node, insideInstance) {
       if (++steps % 400 === 0) await breathe();
-      if (node.removed) return;
-      if (!node.visible) return;
-      if (node.getPluginData(KEY_OVERLAY)) return;
-      if (visited) visited.add(node.id);
-      if (!isWrapper(node)) {
-        const mark = node.getPluginData(KEY_MARK);
-        const reason = mark === "yes" ? "marked" : mark === "no" ? null : await autoReason(node, anyComponentMarks);
-        const box = node.absoluteBoundingBox;
-        if (reason && box && box.width > 0 && box.height > 0) {
-          found.push({ node, reason, insideInstance, wrapper: isWrapper(node.parent) ? node.parent : null });
+      let children = null;
+      try {
+        if (node.removed) return;
+        if (!node.visible) return;
+        if (node.getPluginData(KEY_OVERLAY)) return;
+        if (visited) visited.add(node.id);
+        if (sawInstance && node.type === "INSTANCE") sawInstance.yes = true;
+        if (!isWrapper(node)) {
+          const mark = node.getPluginData(KEY_MARK);
+          const reason = mark === "yes" ? "marked" : mark === "no" ? null : await autoReason(node, anyComponentMarks);
+          const box = node.absoluteBoundingBox;
+          if (reason && box && box.width > 0 && box.height > 0) {
+            found.push({ node, reason, insideInstance, wrapper: isWrapper(node.parent) ? node.parent : null });
+          }
         }
+        if ("children" in node) children = node.children.slice();
+      } catch (e) {
+        if (isGone(node)) return;
+        throw e;
       }
-      if ("children" in node) {
+      if (children) {
         const inside = insideInstance || node.type === "INSTANCE";
-        for (const child of node.children.slice()) await walk(child, inside);
+        for (const child of children) await walk(child, inside);
       }
     }
     for (const root of roots) {
-      try {
-        await walk(root, hasInstanceAncestor(root));
-      } catch (e) {
-      }
+      if (isGone(root)) continue;
+      await walk(root, hasInstanceAncestor(root));
     }
-    return found;
+    const once = /* @__PURE__ */ new Set();
+    return found.filter((f) => {
+      if (isGone(f.node) || once.has(f.node.id)) return false;
+      once.add(f.node.id);
+      return true;
+    });
   }
-  var pinnedIds = null;
+  var pinned = null;
   function currentSelection() {
     return figma.currentPage.selection.filter((n) => !n.getPluginData(KEY_OVERLAY));
   }
@@ -352,27 +460,38 @@
     while (p && p.type !== "PAGE") p = p.parent;
     return p === figma.currentPage;
   }
-  async function nodesByIds(ids) {
-    const nodes = [];
-    for (const id of ids) {
-      const n = await figma.getNodeByIdAsync(id);
-      if (n && !n.removed && n.type !== "PAGE" && n.type !== "DOCUMENT" && isOnCurrentPage(n)) nodes.push(n);
+  function livePinned() {
+    if (!pinned) return [];
+    return pinned.filter((n) => {
+      try {
+        return !isGone(n) && isOnCurrentPage(n);
+      } catch (e) {
+        return false;
+      }
+    });
+  }
+  function outermost(nodes) {
+    const ids = new Set(nodes.map((n) => n.id));
+    return nodes.filter((n) => {
+      for (let p = n.parent; p; p = p.parent) if (ids.has(p.id)) return false;
+      return true;
+    });
+  }
+  function isShown(node) {
+    for (let p = node; p && p.type !== "PAGE" && p.type !== "DOCUMENT"; p = p.parent) {
+      if ("visible" in p && !p.visible) return false;
     }
-    return nodes;
+    return true;
   }
   async function scopeRoots() {
-    return pinnedIds ? nodesByIds(pinnedIds) : [];
+    return livePinned();
   }
   async function actionRoots() {
     const sel = currentSelection();
-    if (sel.length) return sel;
-    return pinnedIds ? nodesByIds(pinnedIds) : [];
+    if (sel.length) return outermost(sel);
+    return livePinned();
   }
   var namesOf = (roots) => roots.length ? `"${roots[0].name}"${roots.length > 1 ? ` and ${roots.length - 1} more` : ""}` : "";
-  function rectOf(node) {
-    const b = node.absoluteBoundingBox;
-    return { x: b.x, y: b.y, w: b.width, h: b.height };
-  }
   function placeOf(node) {
     let top = node;
     let component = node.type === "COMPONENT" ? node : null;
@@ -393,9 +512,9 @@
   function contextOf(node) {
     const { top, component } = placeOf(node);
     if (component && standsAlone(component, top)) return { group: component.id, screenTop: null };
-    if (top === node) return { group: node.parent ? node.parent.id : node.id, screenTop: null };
-    const isScreenTop = top.type !== "COMPONENT_SET" && !!top.absoluteBoundingBox && isScreenSized(top);
-    return { group: top.id, screenTop: isScreenTop ? top : null };
+    const isScreenTop = top !== node && top.type !== "COMPONENT_SET" && !!top.absoluteBoundingBox && isScreenSized(top);
+    if (isScreenTop) return { group: top.id, screenTop: top };
+    return { group: top.parent ? top.parent.id : top.id, screenTop: null };
   }
   function contextRootOf(node) {
     const { top, component } = placeOf(node);
@@ -410,6 +529,8 @@
     return false;
   }
   var cache = null;
+  var epoch = 0;
+  var closed = false;
   function scopeTest(roots) {
     const rootIds = new Set(roots.map((r) => r.id));
     const ancestorIds = /* @__PURE__ */ new Set();
@@ -422,7 +543,21 @@
     }
     return (node) => isWithin(node, rootIds) || ancestorIds.has(node.id);
   }
-  async function buildCache(roots, rootKey) {
+  function aroundOf(given, contexts) {
+    const around = /* @__PURE__ */ new Set();
+    for (const r of [...given, ...contexts]) {
+      if (isGone(r)) continue;
+      for (let p = r; p && p.type !== "DOCUMENT"; p = p.parent) around.add(p.id);
+    }
+    return around;
+  }
+  function insideOf(given, contexts) {
+    const ids = /* @__PURE__ */ new Set();
+    for (const r of [...given, ...contexts]) if (!isGone(r)) ids.add(r.id);
+    return ids;
+  }
+  async function buildCache(given, rootKey) {
+    const roots = given.filter((r) => !isGone(r) && isShown(r));
     const contexts = [];
     const seenContext = /* @__PURE__ */ new Set();
     for (const r of roots) {
@@ -432,15 +567,22 @@
         contexts.push(c);
       }
     }
+    const around = aroundOf(given, contexts);
     const visited = /* @__PURE__ */ new Set();
-    const seen = /* @__PURE__ */ new Set();
-    const all = (await collect(contexts, visited)).filter((f) => seen.has(f.node.id) ? false : (seen.add(f.node.id), true));
-    const inScope = scopeTest(roots);
-    const entries = all.map((f) => {
-      const ctx = contextOf(f.node);
-      return { f, group: ctx.group, screenTop: ctx.screenTop, inScope: inScope(f.node) };
-    });
-    return { rootKey, entries, visited };
+    const sawInstance = { yes: false };
+    const all = await collect(contexts, visited, sawInstance);
+    const alive = roots.filter((r) => !isGone(r));
+    const inScope = scopeTest(alive);
+    const entries = [];
+    for (const f of all) {
+      try {
+        const ctx = contextOf(f.node);
+        entries.push({ f, group: ctx.group, screenTop: ctx.screenTop, inScope: inScope(f.node) });
+      } catch (e) {
+        if (!isGone(f.node)) throw e;
+      }
+    }
+    return { rootKey, entries, visited, around, inside: insideOf(given, contexts), contexts, instances: sawInstance.yes };
   }
   async function scan(mode) {
     const roots = await scopeRoots();
@@ -450,7 +592,7 @@
     if (!c || !reusable) {
       c = cache = await buildCache(roots, rootKey);
     } else if (mode === "reparent") {
-      const inScope = scopeTest(roots);
+      const inScope = scopeTest(roots.filter((r) => !isGone(r)));
       for (const e of c.entries) {
         const ctx = contextOf(e.f.node);
         e.group = ctx.group;
@@ -459,31 +601,42 @@
         e.f.wrapper = isWrapper(e.f.node.parent) ? e.f.node.parent : null;
         e.f.insideInstance = hasInstanceAncestor(e.f.node);
       }
+      c.around = aroundOf(roots, c.contexts);
+      c.inside = insideOf(roots, c.contexts);
     }
     const memo = /* @__PURE__ */ new Map();
     const screens = /* @__PURE__ */ new Map();
-    const inputs = c.entries.map((e) => {
+    const toRect = (b) => ({ x: b.x, y: b.y, w: b.width, h: b.height });
+    const measured = [];
+    const inputs = [];
+    for (const e of c.entries) {
+      const box = e.f.node.absoluteBoundingBox;
+      if (!box || !isFinite(box.x + box.y + box.width + box.height)) continue;
       let clip;
       if (e.screenTop) {
-        clip = screens.get(e.screenTop.id);
-        if (!clip && e.screenTop.absoluteBoundingBox) {
-          clip = rectOf(e.screenTop);
-          screens.set(e.screenTop.id, clip);
+        let known = screens.get(e.screenTop.id);
+        if (known === void 0) {
+          const sb = e.screenTop.absoluteBoundingBox;
+          known = sb ? toRect(sb) : null;
+          screens.set(e.screenTop.id, known);
         }
+        if (known) clip = known;
       }
-      return {
+      const wb = e.f.wrapper ? e.f.wrapper.absoluteBoundingBox : null;
+      measured.push(e);
+      inputs.push({
         id: e.f.node.id,
-        visual: rectOf(e.f.node),
+        visual: toRect(box),
         min: minFor(e.f.node, memo),
-        fixed: e.f.wrapper && e.f.wrapper.absoluteBoundingBox ? rectOf(e.f.wrapper) : void 0,
+        fixed: wb ? toRect(wb) : void 0,
         clip,
         group: e.group
-      };
-    });
+      });
+    }
     const allOuts = resolveTargets(inputs, FLOOR);
     const found = [];
     const outs = [];
-    c.entries.forEach((e, i) => {
+    measured.forEach((e, i) => {
       if (!e.inScope) return;
       found.push(e.f);
       outs.push(allOuts[i]);
@@ -497,7 +650,7 @@
     off: { r: 0.5, g: 0.5, b: 0.5 }
   };
   var STATUS_WORD = { ok: "full", reduced: "reduced", small: "too small", off: "off" };
-  var differs = (a, b) => Math.abs(a - b) > 0.01;
+  var differs = (a, b) => Math.abs(a - b) > Math.max(1e-3, Math.abs(b) * 1e-6);
   var overlayRef = null;
   var overlayOrigin = { x: 0, y: 0 };
   var drawn = /* @__PURE__ */ new Map();
@@ -509,8 +662,14 @@
     if (retiredIds.size > 2e4) retiredIds.clear();
     retiredIds.add(id);
   }
-  function removeOverlay() {
-    if (overlayRef && !overlayRef.removed) {
+  function removeOverlay(deep = false) {
+    drawn.forEach((d) => {
+      try {
+        if (!isGone(d.rect) && d.rect.parent !== overlayRef) d.rect.remove();
+      } catch (e) {
+      }
+    });
+    if (overlayRef && !isGone(overlayRef)) {
       overlayRef.remove();
       lastOwnWrite = Date.now();
     }
@@ -518,11 +677,34 @@
     overlayRef = null;
     drawn = /* @__PURE__ */ new Map();
     figma.currentPage.findChildren((n) => n.getPluginData(KEY_OVERLAY) === SESSION).forEach((n) => n.remove());
+    if (deep) {
+      try {
+        figma.currentPage.findAllWithCriteria({ types: ["FRAME"], pluginData: { keys: [KEY_OVERLAY] } }).forEach((n) => {
+          if (!isGone(n) && n.getPluginData(KEY_OVERLAY) === SESSION) n.remove();
+        });
+      } catch (e) {
+      }
+    }
   }
   function removeLeftoverOverlays() {
     if (!earlierSessions.length) return;
-    figma.currentPage.findChildren((n) => earlierSessions.indexOf(n.getPluginData(KEY_OVERLAY)) >= 0).forEach((n) => n.remove());
+    figma.currentPage.findChildren((n) => {
+      if (n.type !== "FRAME") return false;
+      const tag = n.getPluginData(KEY_OVERLAY);
+      return isSessionTag(tag) && earlierSessions.indexOf(tag) >= 0;
+    }).forEach((n) => n.remove());
   }
+  function newTarget(frame) {
+    const rect = figma.createRectangle();
+    frame.appendChild(rect);
+    rect.cornerRadius = 4;
+    rect.strokeWeight = 1;
+    rect.strokeAlign = "INSIDE";
+    rect.dashPattern = [3, 3];
+    ownIds.add(rect.id);
+    return { rect, sig: "", status: "", label: "" };
+  }
+  var lastLift = 0;
   function syncOverlay(s, careful) {
     const shown = [];
     s.outs.forEach((o, i) => {
@@ -556,6 +738,12 @@
       wrote = true;
     }
     const frame = overlayRef;
+    if (careful && frame.parent !== figma.currentPage) {
+      figma.currentPage.appendChild(frame);
+      frame.x = overlayOrigin.x;
+      frame.y = overlayOrigin.y;
+      wrote = true;
+    }
     if (careful && (differs(frame.x, overlayOrigin.x) || differs(frame.y, overlayOrigin.y))) {
       frame.x = overlayOrigin.x;
       frame.y = overlayOrigin.y;
@@ -581,34 +769,38 @@
         }
       }
       if (!d) {
-        const rect = figma.createRectangle();
-        frame.appendChild(rect);
-        rect.cornerRadius = 4;
-        rect.strokeWeight = 1;
-        rect.strokeAlign = "INSIDE";
-        rect.dashPattern = [3, 3];
-        ownIds.add(rect.id);
-        d = { rect, sig: "", status: "", label: "" };
+        d = newTarget(frame);
         drawn.set(o.id, d);
       }
-      if (d.sig !== sig) {
-        d.rect.x = x;
-        d.rect.y = y;
-        d.rect.resize(w, h);
-        d.sig = sig;
-        wrote = true;
-      }
-      if (d.status !== o.status) {
-        d.rect.fills = [{ type: "SOLID", color: COLORS[o.status], opacity: 0.14 }];
-        d.rect.strokes = [{ type: "SOLID", color: COLORS[o.status] }];
-        d.status = o.status;
-        wrote = true;
-      }
       const label = `${name} \xB7 ${fmt(e.w)}\xD7${fmt(e.h)} \xB7 ${STATUS_WORD[o.status]}`;
-      if (d.label !== label) {
-        d.rect.name = label;
-        d.label = label;
-        wrote = true;
+      const paint = (t) => {
+        if (t.sig !== sig) {
+          t.rect.x = x;
+          t.rect.y = y;
+          t.rect.resize(w, h);
+          t.sig = sig;
+          wrote = true;
+        }
+        if (t.status !== o.status) {
+          t.rect.fills = [{ type: "SOLID", color: COLORS[o.status], opacity: 0.14 }];
+          t.rect.strokes = [{ type: "SOLID", color: COLORS[o.status] }];
+          t.status = o.status;
+          wrote = true;
+        }
+        if (t.label !== label) {
+          t.rect.name = label;
+          t.label = label;
+          wrote = true;
+        }
+      };
+      try {
+        paint(d);
+      } catch (err) {
+        if (!isGone(d.rect)) throw err;
+        retire(d.rect.id);
+        d = newTarget(frame);
+        drawn.set(o.id, d);
+        paint(d);
       }
     }
     drawn.forEach((d, id) => {
@@ -619,6 +811,14 @@
       wrote = true;
     });
     if (careful) {
+      drawn.forEach((d) => {
+        if (!isGone(d.rect) && d.rect.parent !== frame) {
+          frame.appendChild(d.rect);
+          d.rect.x = Number(d.sig.split(",")[0]);
+          d.rect.y = Number(d.sig.split(",")[1]);
+          wrote = true;
+        }
+      });
       const tracked = /* @__PURE__ */ new Set();
       drawn.forEach((d) => tracked.add(d.rect.id));
       for (const child of frame.children.slice()) {
@@ -634,8 +834,9 @@
       });
       const siblings = frame.parent ? frame.parent.children : [];
       const above = siblings.slice(siblings.indexOf(frame) + 1);
-      if (frame.parent && above.some((n) => !n.getPluginData(KEY_OVERLAY))) {
+      if (frame.parent && above.some((n) => !n.getPluginData(KEY_OVERLAY)) && Date.now() - lastLift > 2e3) {
         frame.parent.appendChild(frame);
+        lastLift = Date.now();
         wrote = true;
       }
     }
@@ -653,26 +854,63 @@
     return !!node && "layoutMode" in node && node.layoutMode === "GRID";
   }
   function setSizing(node, h, v) {
-    if (!("layoutSizingHorizontal" in node)) return;
+    if (!("layoutSizingHorizontal" in node)) return true;
+    let ok = true;
     try {
       if (node.layoutSizingHorizontal !== h) node.layoutSizingHorizontal = h;
     } catch (e) {
+      ok = false;
     }
     try {
       if (node.layoutSizingVertical !== v) node.layoutSizingVertical = v;
     } catch (e) {
+      ok = false;
     }
+    return ok;
   }
-  function applyContainers(found, roots) {
-    const res = { wrapped: 0, alreadyBigEnough: 0, insideInstance: 0, notPossible: 0, failed: 0 };
+  function isUpright(node) {
+    if (!("relativeTransform" in node)) return true;
+    const t = node.relativeTransform;
+    const near = (a, b) => Math.abs(a - b) < 1e-4;
+    return near(t[0][0], 1) && near(t[0][1], 0) && near(t[1][0], 0) && near(t[1][1], 1);
+  }
+  async function applyContainers(found, roots) {
+    const res = { wrapped: 0, already: 0, alreadyBigEnough: 0, insideInstance: 0, notPossible: 0, noRoom: 0, failed: 0, broken: 0, sizingLost: 0, reason: "" };
     const inMain = (n) => {
       for (let p = n; p; p = p.parent) if (p.type === "COMPONENT") return true;
       return false;
     };
-    const mainSelected = roots.some((r) => inMain(r));
-    for (const f of found) {
+    const mainSelected = roots.some((r) => !isGone(r) && inMain(r));
+    const wanted = found.map((f) => {
+      try {
+        const b = f.wrapper ? f.wrapper.absoluteBoundingBox : f.node.absoluteBoundingBox;
+        if (!b) return null;
+        const r = { x: b.x, y: b.y, w: b.width, h: b.height };
+        return f.wrapper ? r : expand(r, minFor(f.node));
+      } catch (e) {
+        return null;
+      }
+    });
+    const crowded = (i) => {
+      const mine = wanted[i];
+      if (!mine) return false;
+      for (let j = 0; j < wanted.length; j++) {
+        const other = wanted[j];
+        if (j === i || !other) continue;
+        if (contains(other, mine) || contains(mine, other)) continue;
+        if (overlapArea(mine, other) > 0) return true;
+      }
+      return false;
+    };
+    for (let i = 0; i < found.length; i++) {
+      if (i > 0 && i % 40 === 0) await breathe();
+      const f = found[i];
       const node = f.node;
-      if (f.wrapper) continue;
+      if (isGone(node)) continue;
+      if (f.wrapper) {
+        res.already++;
+        continue;
+      }
       if (!mainSelected && inMain(node.parent)) {
         res.notPossible++;
         continue;
@@ -687,13 +925,16 @@
         continue;
       }
       const parent = node.parent;
-      const rotated = "rotation" in node && Math.abs(node.rotation) > 0.01;
-      if (node.type === "COMPONENT" || !canHoldWrapper(parent) || !("layoutPositioning" in node) || !("layoutSizingHorizontal" in node) || isGrid(parent) || rotated) {
+      if (node.type === "COMPONENT" || !canHoldWrapper(parent) || !("layoutPositioning" in node) || !("layoutSizingHorizontal" in node) || isGrid(parent) || !isUpright(node)) {
         res.notPossible++;
         continue;
       }
       const direction = flowDirection(parent);
       const flow = direction !== null && node.layoutPositioning === "AUTO";
+      if (!flow && crowded(i)) {
+        res.noRoom++;
+        continue;
+      }
       const saved = {
         h: node.layoutSizingHorizontal,
         v: node.layoutSizingVertical,
@@ -722,83 +963,110 @@
         if (node.layoutPositioning !== "AUTO") node.layoutPositioning = "AUTO";
         wrapper.minWidth = min;
         wrapper.minHeight = min;
+        let sized = true;
         if (flow) {
-          setSizing(wrapper, saved.h === "FILL" ? "FILL" : "HUG", saved.v === "FILL" ? "FILL" : "HUG");
-          setSizing(node, saved.h, saved.v);
+          sized = setSizing(wrapper, saved.h === "FILL" ? "FILL" : "HUG", saved.v === "FILL" ? "FILL" : "HUG") && sized;
+          sized = setSizing(node, saved.h, saved.v) && sized;
         } else {
-          setSizing(node, saved.h, saved.v);
+          sized = setSizing(node, saved.h, saved.v) && sized;
           if (saved.abs) wrapper.layoutPositioning = "ABSOLUTE";
-          if (saved.c) wrapper.constraints = saved.c;
+          if (saved.c && (parent.type === "FRAME" || parent.type === "COMPONENT")) wrapper.constraints = saved.c;
           wrapper.x = x - (wrapper.width - w) / 2;
           wrapper.y = y - (wrapper.height - h) / 2;
         }
         wrapper.setPluginData(KEY_WRAPPER, JSON.stringify(saved));
         res.wrapped++;
+        if (!sized) res.sizingLost++;
       } catch (e) {
+        if (!res.reason) res.reason = e instanceof Error ? e.message : String(e);
+        let restored = true;
         try {
           if (wrapper && !wrapper.removed) {
             if (node.parent === wrapper) {
               parent.insertChild(index, node);
-              restore(node, saved, x, y);
+              restore(node, saved, flow, saved.abs, x, y);
             }
             wrapper.remove();
           }
         } catch (e2) {
+          restored = false;
         }
-        res.failed++;
+        if (restored) res.failed++;
+        else res.broken++;
       }
     }
     return res;
   }
-  function restore(node, saved, x, y) {
-    if (saved.flow) {
-      setSizing(node, saved.h, saved.v);
-      return;
-    }
-    if (saved.abs && "layoutPositioning" in node) node.layoutPositioning = "ABSOLUTE";
-    if (saved.c && "constraints" in node) node.constraints = saved.c;
+  function restore(node, saved, flow, abs, x, y) {
+    if (flow) return setSizing(node, saved.h, saved.v);
+    if (abs && "layoutPositioning" in node) node.layoutPositioning = "ABSOLUTE";
+    const sized = setSizing(node, saved.h === "FILL" ? "FIXED" : saved.h, saved.v === "FILL" ? "FIXED" : saved.v);
+    if (saved.c && "constraints" in node && node.parent && (node.parent.type === "FRAME" || node.parent.type === "COMPONENT")) node.constraints = saved.c;
     node.x = x;
     node.y = y;
+    return sized;
   }
   function syncContainers(roots) {
-    let changed = 0;
+    const res = { changed: 0, stuck: 0 };
     const visit = (n) => {
       if (isWrapper(n) && n.children.length === 1 && !hasInstanceAncestor(n)) {
-        const min = minFor(n.children[0]);
+        const child = n.children[0];
+        const min = minFor(child);
         if (n.minWidth !== min || n.minHeight !== min) {
           try {
+            const free = !(flowDirection(n.parent) !== null && n.layoutPositioning === "AUTO");
+            const at = free ? { x: n.x + child.x, y: n.y + child.y } : null;
             n.minWidth = min;
             n.minHeight = min;
-            changed++;
+            if (at) {
+              n.x += at.x - (n.x + child.x);
+              n.y += at.y - (n.y + child.y);
+            }
+            res.changed++;
           } catch (e) {
+            res.stuck++;
           }
         }
       }
       if ("children" in n) n.children.forEach(visit);
     };
     roots.forEach((r) => {
+      if (isGone(r)) return;
       if (isWrapper(r.parent)) visit(r.parent);
       else visit(r);
     });
-    return changed;
+    return res;
   }
-  function removeContainers(roots) {
+  async function removeContainers(roots) {
     const wrappers = [];
     const visit = (n) => {
       if (isWrapper(n)) wrappers.push(n);
       if ("children" in n) n.children.forEach(visit);
     };
     roots.forEach((r) => {
+      if (isGone(r)) return;
       if (isWrapper(r.parent)) wrappers.push(r.parent);
       visit(r);
     });
-    const res = { removed: 0, kept: 0 };
+    const res = { removed: 0, kept: 0, insideInstance: 0, notRestored: 0, failed: 0, empty: 0, reason: "" };
+    const note = (e) => {
+      if (!res.reason) res.reason = e instanceof Error ? e.message : String(e);
+    };
+    const seen = /* @__PURE__ */ new Set();
+    let steps = 0;
     for (const wrapper of wrappers) {
-      if (wrapper.removed) continue;
+      if (++steps % 40 === 0) await breathe();
+      if (isGone(wrapper) || seen.has(wrapper.id)) continue;
+      seen.add(wrapper.id);
       const parent = wrapper.parent;
-      if (!parent || hasInstanceAncestor(wrapper)) continue;
+      if (!parent) continue;
+      if (hasInstanceAncestor(wrapper)) {
+        res.insideInstance++;
+        continue;
+      }
       if (wrapper.children.length === 0) {
         wrapper.remove();
+        res.empty++;
         continue;
       }
       if (wrapper.children.length > 1) {
@@ -809,34 +1077,51 @@
       let saved;
       try {
         saved = JSON.parse(wrapper.getPluginData(KEY_WRAPPER));
+        if (!saved || typeof saved !== "object") throw new Error("unreadable");
       } catch (e) {
-        const dir = flowDirection(parent);
         saved = {
           h: wrapper.layoutSizingHorizontal === "FILL" ? "FILL" : child.type === "TEXT" ? "HUG" : "FIXED",
           v: wrapper.layoutSizingVertical === "FILL" ? "FILL" : child.type === "TEXT" ? "HUG" : "FIXED",
-          flow: dir !== null && wrapper.layoutPositioning === "AUTO",
-          abs: dir !== null && wrapper.layoutPositioning === "ABSOLUTE",
-          c: wrapper.constraints
+          flow: false,
+          abs: false,
+          c: null
         };
       }
+      const dir = flowDirection(parent);
+      const flowNow = dir !== null && wrapper.layoutPositioning === "AUTO";
+      const absNow = dir !== null && wrapper.layoutPositioning === "ABSOLUTE";
       const x = wrapper.x + child.x;
       const y = wrapper.y + child.y;
       const index = parent.children.indexOf(wrapper);
       try {
         parent.insertChild(index, child);
-        restore(child, saved, x, y);
-        wrapper.remove();
-        res.removed++;
       } catch (e) {
-        res.kept++;
+        note(e);
+        res.failed++;
+        continue;
       }
+      let exact = true;
+      try {
+        exact = restore(child, saved, flowNow, absNow, x, y);
+      } catch (e) {
+        note(e);
+        exact = false;
+      }
+      try {
+        if (!isGone(wrapper)) wrapper.remove();
+      } catch (e) {
+        note(e);
+      }
+      if (exact) res.removed++;
+      else res.notRestored++;
     }
     return res;
   }
   async function markSelection(value, wholeComponent) {
-    const sel = currentSelection();
-    if (!sel.length) return "Select a layer first.";
-    const what = value === "yes" ? "tappable" : value === "no" ? "not tappable" : "back to automatic";
+    const picked = currentSelection();
+    if (!picked.length) return "Select a layer first.";
+    const sel = picked.filter((n) => !isWrapper(n));
+    if (!sel.length) return picked.length === 1 ? "That is a touch-target container. Select the layer inside it." : "Those are touch-target containers. Select the layers inside them.";
     if (wholeComponent) {
       loadComponentMarks();
       const names = [];
@@ -847,11 +1132,14 @@
         else delete componentMarks[c.key];
         if (names.indexOf(c.name) < 0) names.push(c.name);
       }
-      if (!names.length) return "The selected layer is not a component.";
+      if (!names.length) return sel.length === 1 ? "The selected layer is not a component." : "None of the selected layers is a component.";
       figma.root.setPluginData(KEY_COMPONENTS, JSON.stringify(componentMarks));
       componentMarksRaw = "";
       loadComponentMarks();
-      return `Every "${names.join('", "')}" in this file is now ${what}.`;
+      const which2 = `every "${names.join('", "')}" in this file`;
+      if (value === "yes") return `Touch target on for ${which2}.`;
+      if (value === "no") return `Touch target off for ${which2}.`;
+      return `Back to auto for ${which2}.`;
     }
     let done = 0;
     for (const n of sel) {
@@ -861,83 +1149,148 @@
       } catch (e) {
       }
     }
-    if (!done) return "Figma did not allow a change on this layer.";
-    return `${done} layer${done === 1 ? " is" : "s are"} now ${what}.`;
+    const refused = sel.length - done;
+    if (!done) return "Figma did not allow that change.";
+    const which = `${done} layer${done === 1 ? "" : "s"}`;
+    let tail = refused ? ` ${refused} could not be changed.` : "";
+    if (value === "yes") {
+      const flat = sel.filter((n) => !(n.width > 0 && n.height > 0)).length;
+      if (flat) tail += ` ${flat} ${flat === 1 ? "has" : "have"} no width or height, so no target can be drawn for ${flat === 1 ? "it" : "them"}.`;
+    }
+    if (value === "yes") return `Touch target on for ${which}.${tail}`;
+    if (value === "no") return `Touch target off for ${which}.${tail}`;
+    return `Back to auto for ${which}.${tail}`;
   }
   var overlayOn = false;
   async function selectedState() {
-    loadComponentMarks();
-    const sel = currentSelection();
-    const first = sel[0];
-    const sizeTargets = await sizeRoots();
-    const sizeFirst = sizeTargets[0];
-    const state = {
-      count: sel.length,
-      mark: first ? first.getPluginData(KEY_MARK) : "",
+    const blank = {
+      count: 0,
+      /** 'yes' | 'no' | '' for the selection, or 'mixed' when the selected layers differ. */
+      mark: "",
       /** What the plugin decides on its own, before any choice made for this one layer. */
       auto: "not tappable",
       isComponent: false,
       componentMark: "",
       /** What the plugin decides for the component with no choice made at all. */
       componentAuto: "not tappable",
-      sizeCount: sizeTargets.length,
-      /** The size in effect on that layer, for the hint beside the picker. */
-      sizeNow: sizeFirst ? minFor(sizeFirst) : SIZES[DEFAULT_PLATFORM],
-      /** The platform picked on this layer itself ('' when it follows its parents). */
-      platform: sizeFirst ? ownPlatform(sizeFirst) : "",
+      sizeCount: 0,
+      /** The size in effect on that layer, for the hint beside the picker ('' when the selection is mixed). */
+      sizeNow: "",
+      /** The platform picked on the layer itself ('' when it follows what is around it, 'mixed' when layers differ). */
+      platform: "",
       /** The platform it follows when nothing is picked on it. */
-      platformAuto: sizeFirst ? inheritedPlatform(sizeFirst) : DEFAULT_PLATFORM,
+      platformAuto: DEFAULT_PLATFORM,
       sizes: SIZES
     };
-    if (!first) return state;
-    state.auto = await autoReason(first, Object.keys(componentMarks).length > 0) ? "tappable" : "not tappable";
-    const c = await componentOf(first);
-    if (c) {
-      state.isComponent = true;
-      state.componentMark = componentMarks[c.key] || "";
-      state.componentAuto = await autoReason(first, false) ? "tappable" : "not tappable";
+    try {
+      loadComponentMarks();
+      const sel = currentSelection();
+      const first = sel[0];
+      const sizeTargets = await sizeRoots();
+      const sizeFirst = sizeTargets[0];
+      const state = __spreadProps(__spreadValues({}, blank), { count: sel.length, sizeCount: sizeTargets.length });
+      const some = (list) => list.slice(0, 200);
+      if (sizeFirst) {
+        const picks = some(sizeTargets).map((n) => ownPlatform(n));
+        const sizes = some(sizeTargets).map((n) => minFor(n));
+        state.platform = picks.every((v) => v === picks[0]) ? picks[0] : "mixed";
+        state.sizeNow = sizes.every((v) => v === sizes[0]) ? sizes[0] : "";
+        state.platformAuto = inheritedPlatform(sizeFirst);
+      }
+      if (!first) return state;
+      const marks = some(sel).map((n) => n.getPluginData(KEY_MARK));
+      state.mark = marks.every((v) => v === marks[0]) ? marks[0] : "mixed";
+      state.auto = await autoReason(first, Object.keys(componentMarks).length > 0) ? "tappable" : "not tappable";
+      const c = await componentOf(first);
+      if (c) {
+        state.isComponent = true;
+        state.componentMark = componentMarks[c.key] || "";
+        const sample = first.type === "COMPONENT_SET" ? first.children.filter((n) => n.type === "COMPONENT")[0] : first;
+        state.componentAuto = sample && await autoReason(sample, false) ? "tappable" : "not tappable";
+      }
+      return state;
+    } catch (e) {
+      if (isGoneError(e)) return blank;
+      throw e;
     }
-    return state;
   }
   async function sizeRoots() {
     const sel = currentSelection();
     if (sel.length) return sel;
-    return pinnedIds ? nodesByIds(pinnedIds) : [];
+    return livePinned();
   }
   async function setPlatform(value) {
     const targets = await sizeRoots();
     if (!targets.length) return "Select a frame first.";
     let done = 0;
+    const changed = [];
     for (const n of targets) {
       try {
         n.setPluginData(KEY_PLATFORM, value);
+        changed.push(n);
         done++;
       } catch (e) {
       }
     }
-    if (!done) return "Figma did not allow a change on this layer.";
-    const resized = syncContainers(targets);
-    const tail = resized ? ` ${resized} container${resized === 1 ? "" : "s"} resized.` : "";
-    const where = namesOf(targets);
-    if (!value) return `${where} now follows its parent: ${inheritedPlatform(targets[0]) === "ios" ? "iOS" : "Android"}.${tail}`;
-    return `${where} and the layers inside it now use ${value === "ios" ? "iOS" : "Android"} targets (${SIZES[value]}).${tail}`;
+    if (!done) return "Figma did not allow that change.";
+    const refused = targets.length - done;
+    const sync = syncContainers(changed);
+    let tail = sync.changed ? ` ${sync.changed} container${sync.changed === 1 ? "" : "s"} resized.` : "";
+    if (sync.stuck) tail += ` ${sync.stuck} container${sync.stuck === 1 ? "" : "s"} could not be resized: auto layout was removed from ${sync.stuck === 1 ? "it" : "them"}.`;
+    if (refused) tail += ` ${refused} selected layer${refused === 1 ? "" : "s"} could not be changed.`;
+    const where = namesOf(changed);
+    const one = changed.length === 1;
+    if (!value) {
+      const follows = inheritedPlatform(changed[0]) === "ios" ? "iOS" : "Android";
+      return `${where} now ${one ? "follows what is around it" : "follow what is around them"}: ${follows}.${tail}`;
+    }
+    const holdsLayers = changed.some((n) => "children" in n && n.children.length > 0);
+    const first = `${where} now ${one ? "uses" : "use"} ${value === "ios" ? "iOS" : "Android"} targets (${SIZES[value]}).`;
+    return `${first}${holdsLayers ? " Layers inside follow, unless they have their own pick." : ""}${tail}`;
   }
-  async function refresh(message, mode = "full", careful = true) {
+  var join = (a, b) => a ? `${a} ${b}` : b;
+  var saidNothingFound = false;
+  async function refresh(message, mode = "full", careful = true, ifNothing) {
     loadComponentMarks();
     let s = null;
     if (overlayOn) {
-      s = await scan(mode);
-      if (!s.roots.length) {
-        overlayOn = false;
-        pinnedIds = null;
+      const started = epoch;
+      const count = pinned ? pinned.length : 1;
+      try {
+        s = await scan(mode);
+      } catch (e) {
+        if (!isGoneError(e)) throw e;
         cache = null;
-        removeOverlay();
-        message = "That frame is gone, so its targets were hidden.";
+        s = await scan("full");
+      }
+      if (closed) return null;
+      if (started !== epoch || !overlayOn) {
         s = null;
       } else {
-        syncOverlay(s, careful || mode !== "fast");
+        s.roots = s.roots.filter((r) => !isGone(r));
+        if (!s.roots.length) {
+          overlayOn = false;
+          pinned = null;
+          cache = null;
+          epoch++;
+          removeOverlay(true);
+          message = join(message, count === 1 ? "That frame is gone, so its targets were hidden." : "Those frames are gone, so their targets were hidden.");
+          s = null;
+        } else {
+          syncOverlay(s, careful || mode !== "fast");
+          if (!s.found.length && ifNothing) {
+            message = join(message, ifNothing);
+            saidNothingFound = true;
+          } else if (s.found.length && saidNothingFound) {
+            saidNothingFound = false;
+            if (message === void 0) message = "";
+          }
+        }
       }
     }
+    if (!overlayOn) saidNothingFound = false;
+    const noted = takeNotes();
+    if (noted) message = join(message, noted);
     if (mode === "fast" && message === void 0) return s;
     figma.ui.postMessage({
       type: "tt:state",
@@ -945,15 +1298,17 @@
       overlayOn,
       selected: await selectedState()
     });
+    const late = takeNotes();
+    if (late) figma.ui.postMessage({ type: "tt:note", message: late });
     return s;
   }
   async function handle(msg) {
     switch (msg.type) {
       case "tt:init": {
         try {
-          const stored = await figma.clientStorage.getAsync(SESSIONS_KEY);
-          earlierSessions = Array.isArray(stored) ? stored.filter((x) => typeof x === "string" && x !== SESSION) : [];
-          await figma.clientStorage.setAsync(SESSIONS_KEY, earlierSessions.concat(SESSION).slice(-8));
+          const stored = await bounded(figma.clientStorage.getAsync(SESSIONS_KEY), void 0, 3e3);
+          earlierSessions = Array.isArray(stored) ? stored.filter((x) => isSessionTag(x) && x !== SESSION) : [];
+          await bounded(figma.clientStorage.setAsync(SESSIONS_KEY, earlierSessions.concat(SESSION).slice(-8)), void 0, 3e3);
         } catch (e) {
           earlierSessions = [];
         }
@@ -982,32 +1337,36 @@
       }
       case "tt:selected": {
         figma.ui.postMessage({ type: "tt:selected", selected: await selectedState() });
+        const noted = takeNotes();
+        if (noted) figma.ui.postMessage({ type: "tt:note", message: noted });
         break;
       }
       case "tt:overlay": {
         if (overlayOn) {
           overlayOn = false;
-          pinnedIds = null;
+          pinned = null;
           cache = null;
-          removeOverlay();
+          epoch++;
+          removeOverlay(true);
           await refresh("");
           break;
         }
-        const roots = currentSelection();
+        const roots = outermost(currentSelection());
         if (!roots.length) {
           await refresh("Select a frame first.");
           break;
         }
-        pinnedIds = roots.map((r) => r.id);
+        pinned = roots.slice();
         overlayOn = true;
+        epoch++;
         try {
-          const s = await refresh("");
-          if (s && !s.found.length) figma.ui.postMessage({ type: "tt:note", message: `Nothing tappable found in ${namesOf(roots)}.` });
+          await refresh("", "full", true, `Nothing tappable found in ${namesOf(roots)}.`);
         } catch (e) {
           overlayOn = false;
-          pinnedIds = null;
+          pinned = null;
           cache = null;
-          removeOverlay();
+          epoch++;
+          removeOverlay(true);
           throw e;
         }
         break;
@@ -1018,15 +1377,27 @@
           await refresh("Select a frame first.");
           break;
         }
+        const where = namesOf(roots);
         loadComponentMarks();
-        const resized = syncContainers(roots);
-        const r = applyContainers(await collect(roots), roots);
-        figma.commitUndo();
-        const parts = [`${r.wrapped} container${r.wrapped === 1 ? "" : "s"} added in ${namesOf(roots)}.`];
-        if (resized) parts.push(`${resized} resized.`);
-        if (r.insideInstance) parts.push(`${r.insideInstance} skipped: inside a component.`);
-        if (r.notPossible) parts.push(`${r.notPossible} skipped: rotated, in a grid, or part of a main component.`);
-        if (r.failed) parts.push(`${r.failed} could not be wrapped and were put back.`);
+        const sync = syncContainers(roots);
+        const found = await collect(roots);
+        let r;
+        try {
+          r = await applyContainers(found, roots);
+        } finally {
+          figma.commitUndo();
+        }
+        const n = (count, one, many) => `${count} ${count === 1 ? one : many}`;
+        const parts = [`${n(r.wrapped, "container", "containers")} added in ${where}.`];
+        if (r.already) parts.push(`${n(r.already, "layer", "layers")} already had one.`);
+        if (sync.changed) parts.push(`${sync.changed} resized.`);
+        if (sync.stuck) parts.push(`${sync.stuck} could not be resized: auto layout was removed from ${sync.stuck === 1 ? "it" : "them"}.`);
+        if (r.sizingLost) parts.push(`${n(r.sizingLost, "layer", "layers")} could not keep ${r.sizingLost === 1 ? "its" : "their"} fill or hug setting.`);
+        if (r.insideInstance) parts.push(`${r.insideInstance} skipped: inside a component instance.`);
+        if (r.notPossible) parts.push(`${r.notPossible} skipped: rotated or flipped, in a grid, or part of a main component.`);
+        if (r.noRoom) parts.push(`${r.noRoom} skipped: placed freely and too close to another tappable layer.`);
+        if (r.failed) parts.push(`${r.failed} could not be wrapped and ${r.failed === 1 ? "was" : "were"} put back${r.reason ? ` (${r.reason})` : ""}.`);
+        if (r.broken) parts.push(`${r.broken} could not be wrapped or put back${r.reason && !r.failed ? ` (${r.reason})` : ""}. Use Figma's undo (Cmd or Ctrl + Z) to restore ${r.broken === 1 ? "it" : "them"}; that undoes this whole Add.`);
         await refresh(parts.join(" "));
         break;
       }
@@ -1036,18 +1407,32 @@
           await refresh("Select a frame first.");
           break;
         }
-        const r = removeContainers(roots);
-        figma.commitUndo();
-        const parts = [`${r.removed} container${r.removed === 1 ? "" : "s"} removed from ${namesOf(roots)}.`];
-        if (r.kept) parts.push(`${r.kept} kept: they hold more than one layer now.`);
+        const where = namesOf(roots);
+        let r;
+        try {
+          r = await removeContainers(roots);
+        } finally {
+          figma.commitUndo();
+        }
+        const done = r.removed + r.notRestored;
+        const parts = [`${done} container${done === 1 ? "" : "s"} removed from ${where}.`];
+        if (r.notRestored) parts.push(`${r.notRestored} layer${r.notRestored === 1 ? "" : "s"} could not get ${r.notRestored === 1 ? "its" : "their"} old size setting or position back${r.reason ? ` (${r.reason})` : ""}.`);
+        if (r.empty) parts.push(`${r.empty} empty container${r.empty === 1 ? "" : "s"} cleared.`);
+        if (r.kept) parts.push(`${r.kept} kept: ${r.kept === 1 ? "it holds" : "they hold"} more than one layer now.`);
+        if (r.insideInstance) parts.push(`${r.insideInstance} skipped: inside a component instance. Remove ${r.insideInstance === 1 ? "it" : "them"} in the main component.`);
+        if (r.failed) parts.push(`${r.failed} could not be removed${r.reason ? ` (${r.reason})` : ""}.`);
         await refresh(parts.join(" "));
         break;
       }
       case "tt:mark": {
-        await refresh(await markSelection(msg.value, msg.component === true));
+        const v = msg.value;
+        await refresh(await markSelection(v === "yes" || v === "no" ? v : "", msg.component === true));
         break;
       }
     }
+  }
+  function report(e) {
+    figma.ui.postMessage({ type: "tt:error", message: e instanceof Error ? e.message : String(e) });
   }
   var queue = Promise.resolve();
   function enqueue(msg) {
@@ -1055,7 +1440,7 @@
       try {
         await handle(msg);
       } catch (e) {
-        figma.ui.postMessage({ type: "tt:error", message: e instanceof Error ? e.message : String(e) });
+        report(e);
         try {
           await refresh();
         } catch (e2) {
@@ -1063,42 +1448,49 @@
       }
     });
   }
-  var WINDOW_KEY = "touch-target-window-v1";
+  var WINDOW_KEY = "touch-target-window-v2";
   var MIN_WIDTH = 240;
   var MAX_WIDTH = 640;
   var MAX_HEIGHT = 900;
   var windowWidth = 280;
-  var windowExtraHeight = 0;
+  var chosenHeight = 0;
   var panelHeight = 270;
   function fitWindow() {
     const w = Math.min(Math.max(Math.round(windowWidth), MIN_WIDTH), MAX_WIDTH);
-    const h = Math.min(Math.max(Math.ceil(panelHeight + windowExtraHeight), 120), MAX_HEIGHT);
-    figma.ui.resize(w, h);
+    const h = Math.min(Math.max(Math.ceil(panelHeight), Math.round(chosenHeight), 40), MAX_HEIGHT);
+    try {
+      figma.ui.resize(w, h);
+    } catch (e) {
+    }
   }
   figma.showUI(__html__, { width: windowWidth, height: panelHeight, themeColors: true });
   figma.clientStorage.getAsync(WINDOW_KEY).then(
     (saved) => {
       const v = saved;
       if (v && typeof v.w === "number" && v.w >= MIN_WIDTH && v.w <= MAX_WIDTH) windowWidth = v.w;
-      if (v && typeof v.extra === "number" && v.extra >= 0 && v.extra <= MAX_HEIGHT) windowExtraHeight = v.extra;
+      if (v && typeof v.h === "number" && v.h >= 0 && v.h <= MAX_HEIGHT) chosenHeight = v.h;
       fitWindow();
     },
     () => void 0
+    // no saved size: the default is used
   );
   figma.ui.onmessage = (msg) => {
+    if (!msg || typeof msg.type !== "string") return;
     if (msg.type === "tt:resize") {
       const h = Number(msg.height);
-      if (h > 0) panelHeight = h;
+      if (h > 0 && h < 1e4) panelHeight = h;
       fitWindow();
       return;
     }
     if (msg.type === "tt:drag") {
       const w = Number(msg.width);
-      const h = Number(msg.height);
       if (w > 0) windowWidth = Math.min(Math.max(w, MIN_WIDTH), MAX_WIDTH);
-      if (h > 0) windowExtraHeight = Math.min(Math.max(0, h - panelHeight), Math.max(0, MAX_HEIGHT - panelHeight));
+      if (msg.height !== void 0) {
+        const h = Number(msg.height);
+        if (h > 0) chosenHeight = h > panelHeight + 4 ? Math.min(h, MAX_HEIGHT) : 0;
+      }
       fitWindow();
-      if (msg.done === true) figma.clientStorage.setAsync(WINDOW_KEY, { w: windowWidth, extra: windowExtraHeight }).then(() => void 0, () => void 0);
+      if (msg.done === true) figma.clientStorage.setAsync(WINDOW_KEY, { w: windowWidth, h: chosenHeight }).then(() => void 0, () => void 0);
       return;
     }
     enqueue(msg);
@@ -1138,7 +1530,13 @@
     const p = pending;
     pending = freshPending();
     if (!overlayOn) {
-      if (p.careful || p.created) removeOverlay();
+      if (p.careful || p.created) {
+        try {
+          removeOverlay();
+        } catch (e) {
+          report(e);
+        }
+      }
       return;
     }
     if (!p.any) {
@@ -1182,6 +1580,26 @@
     return !!p && p.type !== "PAGE" && p.type !== "DOCUMENT" && !!p.getPluginData(KEY_OVERLAY);
   }
   function onNodeChange(event) {
+    try {
+      classify(event);
+    } catch (e) {
+      pending.any = true;
+      pending.full = true;
+    }
+    if (pending.any || pending.echo || pending.created) scheduleLive();
+  }
+  function concerns(c) {
+    if (!cache) return true;
+    if (cache.visited.has(c.id) || cache.around.has(c.id)) return true;
+    const node = c.node;
+    if (node.removed) return cache.instances;
+    for (let p = node; p && p.type !== "DOCUMENT"; p = p.parent) {
+      if (p !== node && (cache.visited.has(p.id) || cache.inside.has(p.id))) return true;
+      if (cache.instances && (p.type === "COMPONENT" || p.type === "COMPONENT_SET")) return true;
+    }
+    return false;
+  }
+  function classify(event) {
     const longAfterDrawing = Date.now() - lastOwnWrite > OWN_ECHO_WINDOW;
     for (const c of event.nodeChanges) {
       if (c.type === "CREATE") pending.created = true;
@@ -1208,9 +1626,27 @@
         } catch (e) {
         }
       }
+      try {
+        const top = !node.removed && !!node.parent && node.parent.type === "PAGE";
+        if (top && (c.type === "CREATE" || c.type === "PROPERTY_CHANGE" && c.properties.indexOf("parent") >= 0)) {
+          pending.any = true;
+          pending.careful = true;
+        }
+      } catch (e) {
+        pending.any = true;
+        pending.careful = true;
+      }
+      let relevant = true;
+      try {
+        relevant = concerns(c);
+      } catch (e) {
+        relevant = true;
+      }
+      if (!relevant) continue;
       pending.any = true;
       if (c.type !== "PROPERTY_CHANGE") {
-        pending.full = true;
+        if (c.type === "DELETE" && cache && !cache.visited.has(c.id) && !cache.around.has(c.id)) pending.reparent = true;
+        else pending.full = true;
         continue;
       }
       for (const p of c.properties) {
@@ -1221,7 +1657,7 @@
           } catch (e) {
             stateLayer = true;
           }
-          if (cache && cache.visited.has(c.id) && !stateLayer) pending.reparent = true;
+          if (cache && cache.visited.has(c.id) && !cache.around.has(c.id) && !stateLayer) pending.reparent = true;
           else pending.full = true;
         } else if (STRUCTURAL[p]) {
           pending.full = true;
@@ -1238,7 +1674,6 @@
         }
       }
     }
-    if (pending.any || pending.echo || pending.created) scheduleLive();
   }
   var watchedPage = null;
   function watchCurrentPage() {
@@ -1249,14 +1684,33 @@
   watchCurrentPage();
   figma.on("currentpagechange", () => {
     overlayOn = false;
-    pinnedIds = null;
+    pinned = null;
     cache = null;
-    removeOverlay();
-    removeLeftoverOverlays();
-    watchCurrentPage();
+    epoch++;
+    try {
+      removeOverlay(true);
+    } catch (e) {
+      report(e);
+    }
+    try {
+      removeLeftoverOverlays();
+    } catch (e) {
+      report(e);
+    }
+    try {
+      watchCurrentPage();
+    } catch (e) {
+      report(e);
+    }
     enqueue({ type: "tt:selection" });
   });
   figma.on("close", () => {
-    removeOverlay();
+    closed = true;
+    overlayOn = false;
+    epoch++;
+    try {
+      removeOverlay(true);
+    } catch (e) {
+    }
   });
 })();

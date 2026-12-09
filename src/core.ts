@@ -78,9 +78,21 @@ export interface LayerLike {
   children?: readonly LayerLike[]
 }
 
-/** "State layer", "state-layer", "StateLayer" and ".state layer" all count. */
+/**
+ * "State layer", "state-layer", "StateLayer" and ".state layer" all count.
+ * The two words must stand on their own: "Estate layers" is not a state layer.
+ */
 export function isStateLayerName(name: string): boolean {
-  return name.toLowerCase().replace(/[^a-z0-9]/g, '').indexOf('statelayer') >= 0
+  const w = name
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean)
+  for (let i = 0; i < w.length; i++) {
+    if (w[i] === 'statelayer') return true
+    if (w[i] === 'state' && w[i + 1] === 'layer') return true
+  }
+  return false
 }
 
 /**
@@ -209,27 +221,59 @@ export function resolveTargets(items: TargetIn[], floor: number): TargetOut[] {
     }
   }
 
+  // Only layers close enough for their targets to ever meet need comparing. A target can
+  // slide at most its own growth to either side, so that is how far it can reach. On a
+  // screen with thousands of tappable layers this keeps the work near the number of
+  // neighbours instead of every possible pair.
+  const reach = work.map((w) => ({
+    x0: w.base.x - (w.w - w.base.w),
+    x1: right(w.base) + (w.w - w.base.w),
+    y0: w.base.y - (w.h - w.base.h),
+    y1: bottom(w.base) + (w.h - w.base.h),
+  }))
+  const order = items.map((_, i) => i).sort((p, q) => reach[p].x0 - reach[q].x0)
+  const near: [number, number][] = []
+  for (let i = 0; i < order.length; i++) {
+    const a = order[i]
+    for (let j = i + 1; j < order.length; j++) {
+      const b = order[j]
+      if (reach[b].x0 > reach[a].x1 + EPS) break
+      if (reach[b].y0 > reach[a].y1 + EPS || reach[a].y0 > reach[b].y1 + EPS) continue
+      if ((items[a].group || '') !== (items[b].group || '')) continue // different screens or components
+      near.push(a < b ? [a, b] : [b, a])
+    }
+  }
+
   // Sliding a target can bring it up against a third layer, so repeat until nothing overlaps.
   // Limits only ever tighten, so this settles; the cap is a safety net.
   for (let round = 0; round < 12; round++) {
     work.forEach(place)
     const pairs: { a: number; b: number; axis: 'x' | 'y'; gap: number }[] = []
-    for (let a = 0; a < items.length; a++) {
-      for (let b = a + 1; b < items.length; b++) {
-        if ((items[a].group || '') !== (items[b].group || '')) continue // different screens or components
-        const va = work[a].base
-        const vb = work[b].base
-        if (contains(va, vb) || contains(vb, va)) continue // nested: the inner one sits on top
-        // Layers that overlap a little (segments sharing a border) may share that strip, nothing more.
-        if (overlapArea(work[a].rect, work[b].rect) <= overlapArea(items[a].visual, items[b].visual) + EPS) continue
-        const gx = Math.max(vb.x - right(va), va.x - right(vb))
-        const gy = Math.max(vb.y - bottom(va), va.y - bottom(vb))
-        pairs.push({ a, b, axis: gx >= gy ? 'x' : 'y', gap: Math.max(gx, gy) })
-      }
+    for (const [a, b] of near) {
+      const va = work[a].base
+      const vb = work[b].base
+      if (contains(va, vb) || contains(vb, va)) continue // nested: the inner one sits on top
+      // Layers that overlap a little (segments sharing a border) may share that strip, nothing more.
+      if (overlapArea(work[a].rect, work[b].rect) <= overlapArea(items[a].visual, items[b].visual) + EPS) continue
+      const gx = Math.max(vb.x - right(va), va.x - right(vb))
+      const gy = Math.max(vb.y - bottom(va), va.y - bottom(vb))
+      pairs.push({ a, b, axis: gx >= gy ? 'x' : 'y', gap: Math.max(gx, gy) })
     }
     if (!pairs.length) break
-    pairs.sort((p, q) => p.gap - q.gap)
-    const before = work.map((w) => `${w.loX},${w.hiX},${w.loY},${w.hiY}`).join('|')
+    pairs.sort((p, q) => p.gap - q.gap || p.a - q.a || p.b - q.b)
+    let tightened = false
+    const lower = (w: Work, key: 'hiX' | 'hiY', v: number) => {
+      if (v < w[key]) {
+        w[key] = v
+        tightened = true
+      }
+    }
+    const raise = (w: Work, key: 'loX' | 'loY', v: number) => {
+      if (v > w[key]) {
+        w[key] = v
+        tightened = true
+      }
+    }
     for (const p of pairs) {
       const va = work[p.a].base
       const vb = work[p.b].base
@@ -237,31 +281,28 @@ export function resolveTargets(items: TargetIn[], floor: number): TargetOut[] {
         const first = va.x <= vb.x ? work[p.a] : work[p.b]
         const second = first === work[p.a] ? work[p.b] : work[p.a]
         const line = divide(right(first.base), second.base.x, (first.w - first.base.w) / 2, (second.w - second.base.w) / 2)
-        first.hiX = Math.min(first.hiX, Math.max(line, right(first.base)))
-        second.loX = Math.max(second.loX, Math.min(line, second.base.x))
+        lower(first, 'hiX', Math.max(line, right(first.base)))
+        raise(second, 'loX', Math.min(line, second.base.x))
       } else {
         const first = va.y <= vb.y ? work[p.a] : work[p.b]
         const second = first === work[p.a] ? work[p.b] : work[p.a]
         const line = divide(bottom(first.base), second.base.y, (first.h - first.base.h) / 2, (second.h - second.base.h) / 2)
-        first.hiY = Math.min(first.hiY, Math.max(line, bottom(first.base)))
-        second.loY = Math.max(second.loY, Math.min(line, second.base.y))
+        lower(first, 'hiY', Math.max(line, bottom(first.base)))
+        raise(second, 'loY', Math.min(line, second.base.y))
       }
     }
     // Nothing left to tighten (for example two containers on top of each other): stop.
-    if (work.map((w) => `${w.loX},${w.hiX},${w.loY},${w.hiY}`).join('|') === before) break
+    if (!tightened) break
   }
   work.forEach(place)
 
   // Safety net: a target that still overlaps another is never reported as full.
   const overlapping = items.map(() => false)
-  for (let a = 0; a < items.length; a++) {
-    for (let b = a + 1; b < items.length; b++) {
-      if ((items[a].group || '') !== (items[b].group || '')) continue
-      const va = work[a].base
-      const vb = work[b].base
-      if (contains(va, vb) || contains(vb, va)) continue
-      if (overlapArea(work[a].rect, work[b].rect) > overlapArea(items[a].visual, items[b].visual) + EPS) overlapping[a] = overlapping[b] = true
-    }
+  for (const [a, b] of near) {
+    const va = work[a].base
+    const vb = work[b].base
+    if (contains(va, vb) || contains(vb, va)) continue
+    if (overlapArea(work[a].rect, work[b].rect) > overlapArea(items[a].visual, items[b].visual) + EPS) overlapping[a] = overlapping[b] = true
   }
 
   return items.map((it, i) => {

@@ -4,15 +4,18 @@
 <meta charset="utf-8" />
 <style>
   /* Styled to sit inside the Jio OneUI plugin as one more accordion section.
-     Everything is scoped under .tt so it can be pasted into that plugin's page. */
-  .tt, .tt * { box-sizing: border-box; }
+     Everything except the page reset below is scoped under .tt, so the section can be pasted into that plugin's page. */
   body { margin: 0; background: var(--figma-color-bg, #2c2c2c); }
+  .tt, .tt * { box-sizing: border-box; }
   .tt {
+    --tt-bg: var(--figma-color-bg, #2c2c2c);
     --tt-text: var(--figma-color-text, #fff);
     --tt-muted: var(--figma-color-text-secondary, #b3b3b3);
     --tt-line: var(--figma-color-border, #444);
     --tt-hover: var(--figma-color-bg-hover, #383838);
     --tt-accent: var(--figma-color-text-brand, #7cc4f8);
+    /* flow-root keeps the last child's margin inside the section, so its measured height is its real height. */
+    display: flow-root;
     position: relative;
     font: 12px/1.35 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     color: var(--tt-text);
@@ -27,9 +30,11 @@
     font: inherit; font-size: 11px; font-weight: 400; height: 24px; border-radius: 6px;
     border: 1px solid var(--tt-line); background: transparent; color: var(--tt-text);
   }
+  /* Menus are drawn by the system: give their rows a solid background so the text stays readable everywhere. */
+  .tt option { background: var(--tt-bg); color: var(--tt-text); }
   .tt button { cursor: pointer; padding: 0 10px; }
   .tt button:hover { background: var(--tt-hover); }
-  .tt button:disabled, .tt select:disabled { opacity: 0.45; cursor: default; }
+  .tt button:disabled, .tt select:disabled { color: var(--tt-muted); cursor: default; }
   /* Controls grow a little when the window is dragged wider. */
   .tt .control, .tt .pick { width: clamp(108px, 42%, 220px); flex: none; }
   .tt .pair { width: clamp(108px, 42%, 220px); flex: none; display: flex; gap: 6px; }
@@ -45,7 +50,9 @@
     content: ""; position: absolute; right: 9px; top: 9px; width: 5px; height: 5px; pointer-events: none;
     border-right: 1.5px solid var(--tt-text); border-bottom: 1.5px solid var(--tt-text); transform: rotate(45deg);
   }
-  .tt .message { margin: 0 8px 8px 16px; padding: 7px 9px; border-radius: 6px; background: var(--tt-hover); font-size: 11px; }
+  .tt .pick.off::after { border-color: var(--tt-muted); }
+  /* Long layer names have no spaces to break at: let them wrap anywhere, never push the panel sideways. */
+  .tt .message { margin: 0 8px 8px 16px; padding: 7px 9px; border-radius: 6px; background: var(--tt-hover); font-size: 11px; overflow-wrap: anywhere; }
   .tt .message.error { color: var(--figma-color-text-danger, #ff8a80); }
   .tt .grip {
     position: fixed; right: 0; bottom: 0; width: 16px; height: 16px; cursor: nwse-resize; touch-action: none;
@@ -60,7 +67,7 @@
 <section class="tt" id="tt">
   <div class="row">
     <span class="label title">Touch targets</span>
-    <button class="icon open" data-toggle="ttBody" title="Collapse"><svg viewBox="0 0 10 10"><path d="M1.5 3.5 5 7l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    <button class="icon open" id="ttCollapse" title="Collapse" aria-label="Collapse" aria-expanded="true"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 3.5 5 7l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
   </div>
 
   <div id="ttBody">
@@ -70,15 +77,15 @@
     </div>
     <div class="row">
       <span class="label">Size<span class="hint" id="ttSizeHint"></span></span>
-      <span class="pick"><select id="ttSize" title="Pick iOS or Android on a frame. Layers inside it follow."></select></span>
+      <span class="pick"><select id="ttSize" aria-label="Size" title="Pick iOS or Android on a frame. Layers inside it follow."></select></span>
     </div>
     <div class="row">
       <span class="label">This layer</span>
-      <span class="pick"><select id="ttLayer" title="Touch target for the selected layer. Change it when the plugin gets a layer wrong."></select></span>
+      <span class="pick"><select id="ttLayer" aria-label="Touch target for this layer" title="Touch target for the selected layer. Change it when the plugin gets a layer wrong."></select></span>
     </div>
     <div class="row">
       <span class="label">This component</span>
-      <span class="pick"><select id="ttComponent" title="Touch target for every copy of this component in the file."></select></span>
+      <span class="pick"><select id="ttComponent" aria-label="Touch target for this component" title="Touch target for every copy of this component in the file."></select></span>
     </div>
 
     <div class="row">
@@ -89,8 +96,9 @@
       </span>
     </div>
     <div class="caption">Add wraps small tappable layers in a frame. The layout shifts. Remove undoes it.</div>
-    <div class="message" id="ttMessage" hidden></div>
   </div>
+  <!-- Outside the collapsible part: a message or an error must show even when the section is collapsed. -->
+  <div class="message" id="ttMessage" role="status" hidden></div>
   <div class="grip" id="ttGrip" title="Drag to resize"></div>
 </section>
 
@@ -98,18 +106,43 @@
 (function () {
   const $ = (id) => document.getElementById(id)
   const post = (type, extra) => parent.postMessage({ pluginMessage: Object.assign({ type: 'tt:' + type }, extra || {}) }, '*')
-  // A press starts a new action, so the last message no longer applies.
-  const act = (type, extra) => { showMessage(''); post(type, extra) }
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
   // In the two pickers a touch target is simply on or off for a layer.
   const word = (verdict) => (verdict === 'tappable' ? 'on' : 'off')
   const platformName = (p) => (p === 'android' ? 'Android' : 'iOS')
 
+  // One action at a time: a second press before the plugin has answered would act on a
+  // half-finished result (a double click on Add would report "0 added").
+  let busy = false
+  let busyTimer
+  const lastPress = {}
+  function act(type, extra) {
+    if (busy) return false
+    // On a small frame the answer comes back within milliseconds, before the second click of a
+    // double click: so the same button is also ignored for half a second after it was pressed.
+    const now = Date.now()
+    if (now - (lastPress[type] || 0) < 500) return false
+    lastPress[type] = now
+    busy = true
+    // If no answer ever comes, do not lock the panel for good.
+    clearTimeout(busyTimer)
+    busyTimer = setTimeout(() => { busy = false }, 15000)
+    post(type, extra)
+    return true
+  }
+  function answered() {
+    busy = false
+    clearTimeout(busyTimer)
+  }
+
+  // The message stays until the plugin replaces it, so the window does not jump on every press.
+  let messageIsPrompt = false
   function showMessage(text, isError) {
     const m = $('ttMessage')
     m.textContent = text || ''
     m.className = 'message' + (isError ? ' error' : '')
     m.hidden = !text
+    messageIsPrompt = !isError && /^Select a /.test(text || '')
   }
 
   function setOptions(select, options, value, disabled) {
@@ -118,8 +151,10 @@
       select.innerHTML = html
       select.dataset.html = html
     }
-    select.value = value
+    // A stored value the picker does not know falls back to the first option instead of a blank picker.
+    select.value = options.some((o) => o[0] === value) ? value : options[0][0]
     select.disabled = !!disabled
+    select.parentNode.classList.toggle('off', !!disabled)
   }
 
   function renderSelected(sel) {
@@ -128,24 +163,31 @@
       setOptions($('ttSize'), [['', 'select a frame']], '', true)
       $('ttSizeHint').textContent = ''
     } else {
-      setOptions($('ttSize'), [
+      const sizes = [
         ['', 'auto (' + platformName(sel.platformAuto) + ')'],
         ['ios', 'iOS – ' + sel.sizes.ios],
         ['android', 'Android – ' + sel.sizes.android],
-      ], sel.platform, false)
-      $('ttSizeHint').textContent = sel.sizeNow + ' × ' + sel.sizeNow
+      ]
+      // Several layers selected that do not agree: say so, as Figma does.
+      if (sel.platform === 'mixed') sizes.unshift(['mixed', 'mixed'])
+      setOptions($('ttSize'), sizes, sel.platform, false)
+      $('ttSizeHint').textContent = sel.sizeNow ? sel.sizeNow + ' × ' + sel.sizeNow : ''
     }
     if (!sel.count) {
       setOptions($('ttLayer'), [['', 'select a layer']], '', true)
       setOptions($('ttComponent'), [['', 'select a layer']], '', true)
-      return
-    }
-    setOptions($('ttLayer'), [['', 'auto (' + word(sel.auto) + ')'], ['yes', 'on'], ['no', 'off']], sel.mark, false)
-    if (sel.isComponent) {
-      setOptions($('ttComponent'), [['', 'auto (' + word(sel.componentAuto) + ')'], ['yes', 'on'], ['no', 'off']], sel.componentMark, false)
     } else {
-      setOptions($('ttComponent'), [['', 'not a component']], '', true)
+      const layer = sel.count > 1 ? [['', 'auto'], ['yes', 'on'], ['no', 'off']] : [['', 'auto (' + word(sel.auto) + ')'], ['yes', 'on'], ['no', 'off']]
+      if (sel.mark === 'mixed') layer.unshift(['mixed', 'mixed'])
+      setOptions($('ttLayer'), layer, sel.mark, false)
+      if (sel.isComponent) {
+        setOptions($('ttComponent'), [['', 'auto (' + word(sel.componentAuto) + ')'], ['yes', 'on'], ['no', 'off']], sel.componentMark, false)
+      } else {
+        setOptions($('ttComponent'), [['', 'no component']], '', true)
+      }
     }
+    // "Select a frame first." has done its job once something is selected.
+    if (messageIsPrompt && (sel.count || sel.sizeCount)) showMessage('')
   }
 
   function render(s) {
@@ -158,45 +200,67 @@
   window.addEventListener('message', (e) => {
     const m = e.data && e.data.pluginMessage
     if (!m || typeof m.type !== 'string') return
-    if (m.type === 'tt:state') render(m)
+    if (m.type === 'tt:state') { answered(); render(m) }
     if (m.type === 'tt:selected') renderSelected(m.selected)
     if (m.type === 'tt:note') showMessage(m.message)
-    if (m.type === 'tt:error') showMessage(m.message, true)
+    if (m.type === 'tt:error') { answered(); showMessage(m.message, true) }
   })
 
-  document.querySelectorAll('.tt [data-toggle]').forEach((b) => {
-    b.onclick = () => {
-      const target = $(b.dataset.toggle)
-      target.hidden = !target.hidden
-      b.classList.toggle('open', !target.hidden)
-    }
-  })
+  $('ttCollapse').onclick = () => {
+    const body = $('ttBody')
+    body.hidden = !body.hidden
+    const open = !body.hidden
+    const b = $('ttCollapse')
+    b.classList.toggle('open', open)
+    b.title = open ? 'Collapse' : 'Expand'
+    b.setAttribute('aria-label', b.title)
+    b.setAttribute('aria-expanded', String(open))
+  }
   $('ttOverlay').onclick = () => act('overlay')
-  $('ttSize').onchange = () => act('size', { value: $('ttSize').value })
-  $('ttLayer').onchange = () => act('mark', { value: $('ttLayer').value, component: false })
-  $('ttComponent').onchange = () => act('mark', { value: $('ttComponent').value, component: true })
   $('ttApply').onclick = () => act('apply')
   $('ttRemove').onclick = () => act('remove')
+  // Pickers are not held back: choosing the same value twice does no harm, and the next
+  // answer from the plugin shows what is really set.
+  // "mixed" only describes the selection; it is not something to set.
+  $('ttSize').onchange = () => { if ($('ttSize').value !== 'mixed') post('size', { value: $('ttSize').value }) }
+  $('ttLayer').onchange = () => { if ($('ttLayer').value !== 'mixed') post('mark', { value: $('ttLayer').value, component: false }) }
+  $('ttComponent').onchange = () => post('mark', { value: $('ttComponent').value, component: true })
 
-  // Resizing: drag the corner. The plugin keeps the window at least as tall as the panel.
+  // Resizing: drag the corner with the main mouse button. The plugin keeps the window at least as tall as the panel.
   const grip = $('ttGrip')
   let drag = null
+  const sizeAt = (e, done) => {
+    const dx = e.clientX - drag.x
+    const dy = e.clientY - drag.y
+    const size = { width: drag.w + dx }
+    // Only a real up-or-down drag changes the height; a sideways drag leaves it to fit the content.
+    if (Math.abs(dy) >= 4 || drag.tall) {
+      drag.tall = true
+      size.height = drag.h + dy
+    }
+    if (done) size.done = true
+    return size
+  }
+  const endDrag = (e) => {
+    if (!drag) return
+    post('drag', sizeAt(e, true))
+    drag = null
+  }
   grip.addEventListener('pointerdown', (e) => {
-    drag = { x: e.clientX, y: e.clientY, w: window.innerWidth, h: window.innerHeight }
+    if (e.button !== 0) return
+    drag = { x: e.clientX, y: e.clientY, w: window.innerWidth, h: window.innerHeight, tall: false }
     grip.setPointerCapture(e.pointerId)
     e.preventDefault()
   })
   grip.addEventListener('pointermove', (e) => {
     if (!drag) return
-    post('drag', { width: drag.w + (e.clientX - drag.x), height: drag.h + (e.clientY - drag.y) })
+    // The button was let go somewhere we could not see: stop, do not keep resizing on hover.
+    if (!e.buttons) { endDrag(e); return }
+    post('drag', sizeAt(e, false))
   })
-  const endDrag = (e) => {
-    if (!drag) return
-    post('drag', { width: drag.w + (e.clientX - drag.x), height: drag.h + (e.clientY - drag.y), done: true })
-    drag = null
-  }
   grip.addEventListener('pointerup', endDrag)
   grip.addEventListener('pointercancel', endDrag)
+  grip.addEventListener('lostpointercapture', endDrag)
 
   // Tell the plugin how tall the section is, so the window fits it and a message is never cut off.
   if (window.ResizeObserver) {

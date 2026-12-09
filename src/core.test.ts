@@ -23,7 +23,9 @@ test('state layer names in any spelling', () => {
   for (const n of ['State layer', 'state-layer', 'StateLayer', '.state layer', 'State Layer / hover', '🔵 state_layer']) {
     assert.ok(isStateLayerName(n), n)
   }
-  for (const n of ['State', 'Layer', 'Statement layer', 'Estate', 'Label']) assert.ok(!isStateLayerName(n), n)
+  for (const n of ['State', 'Layer', 'Statement layer', 'Estate', 'Label', 'Estate layers', 'Layer state', 'Interstate layer']) assert.ok(!isStateLayerName(n), n)
+  assert.ok(isStateLayerName('Show state layer=true'))
+  assert.ok(isStateLayerName('statelayer'))
 })
 
 test('a component with a state layer is tappable', () => {
@@ -349,4 +351,14 @@ test('random layouts: targets contain their layer, never overlap, never exceed t
       })
     })
   }
+})
+
+test('two thousand tappable layers resolve quickly', () => {
+  const items = []
+  for (let i = 0; i < 2000; i++) items.push({ id: String(i), visual: { x: (i % 50) * 30, y: Math.floor(i / 50) * 30, w: 24, h: 24 }, min: 44, group: 'screen' })
+  const t0 = Date.now()
+  const out = resolveTargets(items, 24)
+  const ms = Date.now() - t0
+  assert.equal(out.length, 2000)
+  assert.ok(ms < 400, `took ${ms} ms`)
 })

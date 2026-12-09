@@ -3,9 +3,11 @@
   "version": "1.0.0",
   "scripts": {
     "build": "esbuild src/code.ts --bundle --format=iife --target=es2017 --outfile=code.js",
-    "typecheck": "tsc -p .",
-    "test": "esbuild src/core.test.ts --bundle --platform=node --format=cjs --outfile=.test/core.test.js --log-level=warning && node --test .test/",
-    "smoke": "npm run -s build && node test/smoke.js"
+    "typecheck": "tsc -p . && tsc -p tsconfig.test.json",
+    "test": "esbuild src/core.test.ts --bundle --platform=node --format=cjs --outfile=.test/core.test.js --log-level=warning && node --test .test/core.test.js",
+    "smoke": "npm run -s build && node test/strict/run.js",
+    "fuzz": "npm run -s build && esbuild src/core.ts --bundle --platform=node --format=cjs --outfile=.test/core.js --log-level=warning && node test/strict/fuzz-core.js && node test/strict/fuzz-live.js 600 50",
+    "check": "npm run -s typecheck && npm run -s test && npm run -s smoke && npm run -s fuzz"
   },
   "keywords": [],
   "author": "",
@@ -13,6 +15,7 @@
   "description": "Figma plugin proof of concept: touch targets as a toggle",
   "devDependencies": {
     "@figma/plugin-typings": "^1.143.0",
+    "@types/node": "^20.19.43",
     "esbuild": "^0.28.2",
     "typescript": "^7.0.2"
   },

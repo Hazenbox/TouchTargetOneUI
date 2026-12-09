@@ -1,0 +1,21 @@
+// Runs every scenario file against the built plugin and fails if any check does not hold.
+// Usage: npm run smoke
+const { spawnSync } = require('child_process')
+const path = require('path')
+const files = ['scenarios-panel.js', 'scenarios-live.js', 'scenarios-races.js', 'scenarios-containers.js', 'scenarios-semantics.js', 'scenarios-misc.js', 'scenarios-audit.js', 'scenarios-scale.js']
+let held = 0, issues = 0
+for (const f of files) {
+  const r = spawnSync(process.execPath, [path.join(__dirname, f)], { encoding: 'utf8', timeout: 600000 })
+  const out = (r.stdout || '') + (r.stderr || '')
+  const bad = out.split('\n').filter((l) => /^ISSUE /.test(l))
+  const ok = out.split('\n').filter((l) => /^ok /.test(l)).length
+  held += ok
+  issues += bad.length
+  const crashed = r.status !== 0 || !/held, \d+ issues/.test(out)
+  if (crashed) issues++
+  console.log(`${bad.length || crashed ? 'FAIL' : 'ok  '} ${f}: ${ok} held, ${bad.length} issues${crashed ? ' (did not finish cleanly)' : ''}`)
+  bad.forEach((l) => console.log('     ' + l.slice(0, 300)))
+  if (crashed) console.log(out.split('\n').slice(-6).join('\n'))
+}
+console.log(`\n${held} checks held, ${issues} issues`)
+process.exit(issues ? 1 : 0)
