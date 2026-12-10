@@ -158,6 +158,10 @@
   }
 
   function renderSelected(sel) {
+    // Show / Hide follows the selection: Hide when what is selected already has its targets shown.
+    const hide = sel.targets === 'hide'
+    $('ttOverlay').textContent = hide ? 'Hide' : 'Show'
+    $('ttOverlay').className = 'control' + (hide ? ' on' : '')
     // Size: the platform picked on the selected frame. Layers inside follow it, shown as auto.
     if (!sel.sizeCount) {
       setOptions($('ttSize'), [['', 'select a frame']], '', true)
@@ -191,8 +195,6 @@
   }
 
   function render(s) {
-    $('ttOverlay').textContent = s.overlayOn ? 'Hide' : 'Show'
-    $('ttOverlay').className = 'control' + (s.overlayOn ? ' on' : '')
     if (s.message !== null) showMessage(s.message)
     renderSelected(s.selected)
   }
@@ -216,7 +218,8 @@
     b.setAttribute('aria-label', b.title)
     b.setAttribute('aria-expanded', String(open))
   }
-  $('ttOverlay').onclick = () => act('overlay')
+  // Sends the label the designer saw, so the press does exactly what the button said.
+  $('ttOverlay').onclick = () => act('overlay', { expect: $('ttOverlay').textContent === 'Hide' ? 'hide' : 'show' })
   $('ttApply').onclick = () => act('apply')
   $('ttRemove').onclick = () => act('remove')
   // Pickers are not held back: choosing the same value twice does no harm, and the next

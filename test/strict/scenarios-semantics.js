@@ -158,9 +158,12 @@ const abs = (r) => { const b = r.absoluteBoundingBox; return { x: b.x, y: b.y, w
     const r = W.rectsOf()[0], ov = W.overlays()[0]
     const before = snapshot(W)
     await A.select([r])
-    for (const [t, x] of [['mark', { value: 'yes', component: false }], ['size', { value: 'android' }], ['apply'], ['remove'], ['mark', { value: 'no', component: false }]]) await A.send(t, x)
+    report('a target rectangle selected: the button still says Hide (the drawing is not part of the design)', A.selected().targets === 'hide', A.selected().targets)
+    // A drawn target counts as nothing selected: Size then applies to the shown screen, as after clicking away.
+    for (const [t, x] of [['mark', { value: 'yes', component: false }], ['apply'], ['remove'], ['mark', { value: 'no', component: false }]]) await A.send(t, x)
     await W.run(5000)
-    report('a target rectangle selected, then every action: overlay unchanged, no errors', JSON.stringify(snapshot(W)) === JSON.stringify(before) && health(W, A, 'own rect') && !W.rectsOf().some((x) => x.tt('wrapper')), { now: snapshot(W).length, was: before.length, wrappersInOverlay: ov.removed ? 'overlay gone' : ov.children.filter((x) => x.tt('wrapper')).length, msg: A.message() })
+    await W.run(5000)
+    report('a target rectangle selected, then This layer / Add / Remove: overlay unchanged, no errors', JSON.stringify(snapshot(W)) === JSON.stringify(before) && !r.tt('mark') && health(W, A, 'own rect') && !W.rectsOf().some((x) => x.tt('wrapper')), { now: snapshot(W).length, was: before.length, wrappersInOverlay: ov.removed ? 'overlay gone' : ov.children.filter((x) => x.tt('wrapper')).length, msg: A.message() })
     await A.select([ov]); await A.send('mark', { value: 'yes', component: false }); await A.send('apply'); await A.send('size', { value: 'android' }); await W.run(3000)
     report('the overlay frame itself selected: actions treat it as nothing selected', health(W, A, 'own overlay') && W.overlays().length === 1, A.message())
     await A.send('overlay')

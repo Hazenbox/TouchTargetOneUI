@@ -67,8 +67,8 @@ async function fresh(o) { const W = makeWorld(o); const S = scene(W); const A = 
         const okay = health(W, A, label) && W.timers() === 0
         report(`${label}: all actions without errors, and it comes to rest`, okay, { timers: W.timers() })
         if (process.argv.includes('-v')) console.log('   ' + log.join('\n   '))
-        // leave nothing behind
-        if (A.state().overlayOn) await A.send('overlay')
+        // leave nothing behind: with nothing selected, Hide hides every shown frame
+        if (A.state().overlayOn) { await A.select([]); await A.send('overlay') }
         if (W.overlays().length) report(`${label}: Hide leaves an overlay behind`, false, W.overlays().length)
       } catch (e) { report(`${label}: scenario crashed`, false, e.message) }
     }

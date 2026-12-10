@@ -35,6 +35,7 @@ async function one(seed) {
   const editable = () => designNodes().filter((n) => !inInstance(n))
   const frames = () => editable().filter((n) => n.type === 'FRAME' || n.type === 'GROUP' || n.type === 'SECTION')
   // The plugin pins the outermost selected layers: one selected inside another selected one is not pinned separately.
+  const pageOf = (n) => { let p = n; while (p && p.type !== 'PAGE') p = p.parent; return p }
   const outermost = (sel) => sel.filter((n) => { for (let p = n.parent; p; p = p.parent) if (sel.indexOf(p) >= 0) return false; return true })
   const ops = {
     move: () => { const n = pick(editable()); if (!n) return; W.user(() => { n.x = n.x + ri(-60, 60); n.y = n.y + ri(-60, 60) }); return `move ${n.name}` },
@@ -50,7 +51,21 @@ async function one(seed) {
     mode: async () => { const n = pick(designNodes().filter((x) => x.type === 'INSTANCE' || x.type === 'FRAME' || x.type === 'COMPONENT')); if (!n) return; const c = pick([interaction, interaction, density]); const on = rnd() < 0.6; await A.select([n], 0); W.user(() => (on ? n.setExplicitVariableModeForCollection(c, pick(c.modes).modeId) : n.clearExplicitVariableModeForCollection(c))); return `${on ? 'set' : 'clear'} ${c.name} mode on ${n.name}` },
     rotate: () => { const n = pick(editable().filter((x) => x.type !== 'GROUP' && x.type !== 'SECTION')); if (!n) return; W.user(() => { n.rotation = pick([0, 0, 15, 90, -45]) }); return `rotate ${n.name}` },
     select: async () => { const k = ri(0, 2); const sel = []; for (let i = 0; i < k; i++) { const n = pick(designNodes()); if (n && sel.indexOf(n) < 0) sel.push(n) } await A.select(sel, ri(0, 300)); return `select [${sel.map((n) => n.name)}]` },
-    show: async () => { await W.run(700); const sel = A.selection().filter((n) => !n.getPluginData('tt-overlay')); const was = A.state().overlayOn; A.raw({ type: 'tt:overlay' }); pinned = was || !sel.length ? null : outermost(sel); return `press Show/Hide (was ${was ? 'on' : 'off'}) with [${sel.map((n) => n.name)}]` },
+    // Mirrors the plugin's rule: Hide when everything selected is already shown (all of them when nothing is selected), else Show adds the selection.
+    show: async () => {
+      await W.run(700)
+      const sel = outermost(A.selection().filter((n) => !n.getPluginData('tt-overlay')))
+      const live = (pinned || []).filter((n) => !n.removed && pageOf(n) === W.page)
+      const inside = (n, p) => { for (let q = n; q; q = q.parent) if (q === p) return true; return false }
+      const was = A.state().overlayOn && live.length > 0
+      const label = A.selected().targets
+      const hide = was && (!sel.length || sel.every((n) => live.some((p) => inside(n, p))))
+      if (label !== (hide ? 'hide' : 'show')) problems.push(`button says ${label} but pressing it would ${hide ? 'hide' : 'show'} (selection [${sel.map((n) => n.name)}])`)
+      A.raw({ type: 'tt:overlay', expect: label })
+      if (hide) { const keep = sel.length ? live.filter((p) => !sel.some((n) => inside(n, p))) : []; pinned = keep.length ? keep : null }
+      else if (sel.length) pinned = outermost(live.concat(sel.filter((n) => !live.some((p) => inside(n, p)))))
+      return `press ${hide ? 'Hide' : 'Show'} with [${sel.map((n) => n.name)}]`
+    },
     size: async () => { const v = pick(['ios', 'android', '']); A.raw({ type: 'tt:size', value: v }); return `size ${v}` },
     mark: async () => { const v = pick(['yes', 'no', '']); const c = rnd() < 0.4; A.raw({ type: 'tt:mark', value: v, component: c }); return `mark ${v} component=${c}` },
     apply: async () => { A.raw({ type: 'tt:apply' }); return 'Add' },
@@ -89,7 +104,9 @@ async function one(seed) {
     const live = snapshot(W)
     // what a new Show draws for the same frames
     const roots = (pinned || []).filter((n) => !n.removed)
-    await A.send('overlay', undefined, 3000)
+    // Hide everything (nothing selected), then a brand new Show of the same frames, selected together.
+    await A.select([], 0); await A.send('overlay', undefined, 3000)
+    if (A.state().overlayOn || W.overlays().length) problems.push('Hide with nothing selected left targets on')
     if (roots.length) {
       await A.select(roots); await A.send('overlay', undefined, 5000)
       const expect = snapshot(W)

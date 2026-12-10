@@ -287,6 +287,19 @@ async function fresh(o = {}, lib = {}) {
     report('variable lookup failed once when the layer was selected, works later: Add a minute later still wraps it', wasOff && /1 container added/.test(A.message()) && !!ib.parent.tt('wrapper') && health(W, A, 'stale no'), A.message())
   }
 
+  // where copies do not report their component's modes: a mode set on the component later still reaches its copies
+  for (const prop of ['explicitVariableModes', '']) {
+    const W = makeWorld({ modeChangeProp: prop, modesNotInherited: true }); const L = library(W); const K = kit(W)
+    const screen = K.frame('Screen', { w: 390, h: 844, x: 1000 }); W.page.appendChild(screen)
+    const main = new W.N('COMPONENT', 'Plain', { w: 24, h: 24, x: 50, y: 50 }); W.attach(main, K.frame('ContentWrapper', { w: 16, h: 16 }))
+    const copy = new W.N('INSTANCE', 'Copy', { w: 24, h: 24, x: 50, y: 150, main }); W.attach(copy, K.frame('ContentWrapper', { w: 16, h: 16 }))
+    screen.appendChild(main); screen.appendChild(copy)
+    const A = W.addPlugin('A'); await A.send('init'); await A.select([screen]); await A.send('overlay'); await W.run(1000)
+    const before = !rect(W, 'Copy')
+    await A.select([main]); W.user(() => main.setExplicitVariableModeForCollection(L.interaction, L.interaction.modes[0].modeId)); await A.select([]); await W.run(4000)
+    report(`copies that do not report their component's modes, mode set on the component while shown (${prop ? 'reported' : 'not reported'}): the copy gets its target`, before && !!rect(W, 'Copy') && !!rect(W, 'Plain') && health(W, A, 'main later ' + prop), names(W))
+  }
+
   // ------------------------------------------------------------------ slots
   {
     const { W, S, A } = await fresh()

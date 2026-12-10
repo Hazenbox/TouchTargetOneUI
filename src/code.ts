@@ -534,7 +534,14 @@ async function collect(roots: readonly SceneNode[], visited?: Set<string>, sawIn
 let pinned: SceneNode[] | null = null
 
 function currentSelection(): SceneNode[] {
-  return figma.currentPage.selection.filter((n) => !n.getPluginData(KEY_OVERLAY))
+  // The drawn targets are not part of the design: selecting one (to read its name) selects nothing.
+  return figma.currentPage.selection.filter((n) => {
+    try {
+      return !isOverlayLayer(n)
+    } catch (e) {
+      return false // deleted meanwhile
+    }
+  })
 }
 
 function isOnCurrentPage(node: BaseNode): boolean {
@@ -575,6 +582,46 @@ function isShown(node: SceneNode): boolean {
 /** The frames the targets are shown for. */
 async function scopeRoots(): Promise<SceneNode[]> {
   return livePinned()
+}
+
+/**
+ * What the Show / Hide button does for what is selected now. Targets can be shown on several
+ * frames at once, and each stays shown until Hide is pressed for it:
+ * - something selected that has no targets shown: Show adds it;
+ * - everything selected already has its targets shown (it is a shown frame, or inside one): Hide;
+ * - nothing selected: Hide when targets are shown anywhere (it hides them all), else Show.
+ */
+function targetsAction(): 'show' | 'hide' {
+  if (!overlayOn) return 'show'
+  const live = livePinned()
+  if (!live.length) return 'show'
+  const sel = currentSelection()
+  if (!sel.length) return 'hide'
+  return shownFramesOf(sel, live).every((p) => p !== null) ? 'hide' : 'show'
+}
+
+/**
+ * For each selected layer (at most the first 500, so a huge selection stays quick): the shown
+ * frame it is, or is inside, or null. Each layer's parents are walked once.
+ */
+function shownFramesOf(sel: readonly SceneNode[], live: readonly SceneNode[]): (SceneNode | null)[] {
+  const byId = new Map(live.map((n) => [n.id, n] as [string, SceneNode]))
+  return sel.slice(0, 500).map((n) => {
+    for (let p: BaseNode | null = n; p; p = p.parent) {
+      const hit = byId.get(p.id)
+      if (hit) return hit
+    }
+    return null
+  })
+}
+
+/** Switches targets off everywhere on this page. */
+function hideAll(): void {
+  overlayOn = false
+  pinned = null
+  cache = null
+  epoch++
+  removeOverlay(true)
 }
 
 /** What Add / Remove containers act on: the current selection, else the frame targets are shown for. */
@@ -1569,6 +1616,8 @@ async function selectedState() {
     /** The platform it follows when nothing is picked on it. */
     platformAuto: DEFAULT_PLATFORM,
     sizes: SIZES,
+    /** What the Show / Hide button does now: 'show' or 'hide'. */
+    targets: (overlayOn ? 'hide' : 'show') as 'show' | 'hide',
   }
   try {
     loadComponentMarks()
@@ -1578,7 +1627,7 @@ async function selectedState() {
     // The Size picker works on the selection, or on the pinned frame when nothing is selected.
     const sizeTargets = await sizeRoots()
     const sizeFirst = sizeTargets[0]
-    const state = { ...blank, count: sel.length, sizeCount: sizeTargets.length }
+    const state = { ...blank, count: sel.length, sizeCount: sizeTargets.length, targets: targetsAction() }
     // Looking at a huge selection layer by layer would be slow: beyond this many, the first ones speak for all.
     const some = <T>(list: T[]) => list.slice(0, 200)
     if (sizeFirst) {
@@ -1603,7 +1652,13 @@ async function selectedState() {
     return state
   } catch (e) {
     // The selected layer was deleted while we were asking about it: there is nothing selected to describe.
-    if (isGoneError(e)) return blank
+    if (isGoneError(e)) {
+      try {
+        return { ...blank, targets: targetsAction() }
+      } catch (e2) {
+        return blank
+      }
+    }
     throw e
   }
 }
@@ -1647,8 +1702,11 @@ async function setPlatform(value: Platform | ''): Promise<string> {
 }
 
 const join = (a: string | undefined, b: string) => (a ? `${a} ${b}` : b)
-/** True while the panel shows "Nothing tappable found…", so it can be cleared when something tappable appears. */
-let saidNothingFound = false
+/**
+ * The frames the panel's "Nothing tappable found in…" is about, while it is shown, so it is
+ * cleared when something tappable appears in one of them (and not because another frame has targets).
+ */
+let nothingIn: Set<string> | null = null
 
 /**
  * `message` undefined keeps whatever the panel is showing; a string replaces it.
@@ -1689,18 +1747,19 @@ async function refresh(message?: string, mode: ScanMode = 'full', careful = true
         s = null
       } else {
         syncOverlay(s, careful || mode !== 'fast')
+        const ids = nothingIn
         if (!s.found.length && ifNothing) {
           message = join(message, ifNothing)
-          saidNothingFound = true
-        } else if (s.found.length && saidNothingFound) {
+          nothingIn = new Set(s.roots.map((r) => r.id))
+        } else if (ids && s.found.some((f) => isWithin(f.node, ids))) {
           // Something tappable has appeared since: "Nothing tappable found" is no longer true.
-          saidNothingFound = false
+          nothingIn = null
           if (message === undefined) message = ''
         }
       }
     }
   }
-  if (!overlayOn) saidNothingFound = false
+  if (!overlayOn) nothingIn = null
   // Anything noted along the way (a slow answer from Figma, unreadable saved choices) is shown, never dropped.
   const noted = takeNotes()
   if (noted) message = join(message, noted)
@@ -1761,34 +1820,63 @@ async function handle(msg: { type: string; [k: string]: unknown }): Promise<void
       break
     }
     case 'tt:overlay': {
-      if (overlayOn) {
-        overlayOn = false
-        pinned = null
-        cache = null
-        epoch++
-        removeOverlay(true)
-        await refresh('')
+      const action = targetsAction()
+      // The button showed a label that is out of date (the selection changed a moment ago): do
+      // nothing the designer did not ask for. Show the right label; the next press acts on it.
+      if ((msg.expect === 'show' || msg.expect === 'hide') && msg.expect !== action) {
+        await refresh()
         break
       }
-      const roots = outermost(currentSelection())
-      if (!roots.length) {
+      const sel = outermost(currentSelection())
+      const live = livePinned()
+      if (action === 'hide') {
+        // Nothing selected: hide them all. Otherwise only the shown frames the selection is in.
+        const hit = new Set(shownFramesOf(sel, live))
+        const keep = sel.length ? live.filter((p) => !hit.has(p)) : []
+        if (!keep.length) {
+          hideAll()
+          await refresh('')
+          break
+        }
+        const hidden = live.filter((p) => keep.indexOf(p) < 0)
+        pinned = keep
+        cache = null
+        epoch++
+        await refresh(`Hidden on ${namesOf(hidden)}. Still shown on ${namesOf(keep)}.`)
+        break
+      }
+      if (!sel.length) {
         await refresh('Select a frame first.')
         break
       }
-      // Pin: from here on the targets stay on this frame until Hide is pressed.
-      pinned = roots.slice()
-      mainModeById.clear() // a fresh Show asks every component again
+      // Show: the selected frames join the ones already shown. Each stays until Hide is pressed for it.
+      const liveIds = new Set(live.map((n) => n.id))
+      const added = sel.filter((n) => !isWithin(n, liveIds))
+      const first = !live.length
+      pinned = outermost(live.concat(added))
+      if (first) mainModeById.clear() // a fresh Show asks every component again
       overlayOn = true
+      cache = null
       epoch++
+      const nothing = `Nothing tappable found in ${namesOf(added)}.`
       try {
-        await refresh('', 'full', true, `Nothing tappable found in ${namesOf(roots)}.`)
+        const s = await refresh('', 'full', true, first ? nothing : undefined)
+        if (s && !first) {
+          // Other frames already have targets: say so only if the one just added has none of its own.
+          const addedIds = new Set(added.map((n) => n.id))
+          if (!s.found.some((f) => isWithin(f.node, addedIds))) {
+            nothingIn = addedIds
+            figma.ui.postMessage({ type: 'tt:note', message: nothing })
+          }
+        }
       } catch (e) {
-        // Never leave the panel saying Show while targets are half on.
-        overlayOn = false
-        pinned = null
-        cache = null
-        epoch++
-        removeOverlay(true)
+        // Never leave the panel saying Hide for targets that are not there: go back to what was shown before.
+        if (first) hideAll()
+        else {
+          pinned = live
+          cache = null
+          epoch++
+        }
         throw e
       }
       break
@@ -1964,7 +2052,10 @@ function watchSelection(): void {
 
 let selectionTimer: number | undefined
 figma.on('selectionchange', () => {
-  if (overlayOn && watchedModes.some((w) => !isGone(w.node) && modesOf(w.node) !== w.modes)) {
+  const changed = watchedModes.filter((w) => !isGone(w.node) && modesOf(w.node) !== w.modes)
+  // A mode set on a main component or a set of variants changes what its copies are.
+  if (changed.some((w) => w.node.type === 'COMPONENT' || w.node.type === 'COMPONENT_SET')) mainModeById.clear()
+  if (overlayOn && changed.length) {
     pending.any = true
     pending.full = true
     scheduleLive()
@@ -2134,6 +2225,12 @@ function classify(event: NodeChangeEvent): void {
     const node = c.node
     // Whatever changed on this layer, what was learned about its component is asked again.
     mainModeById.delete(c.id)
+    // A change to a main component (or a set of variants) can change what every copy of it is: ask them all again.
+    try {
+      if (!node.removed && (node.type === 'COMPONENT' || node.type === 'COMPONENT_SET')) mainModeById.clear()
+    } catch (e) {
+      mainModeById.clear()
+    }
     // A teammate's plugin drawing its own targets is not a change to the design.
     if (c.origin === 'REMOTE' && !node.removed) {
       try {

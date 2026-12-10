@@ -598,7 +598,13 @@
   }
   var pinned = null;
   function currentSelection() {
-    return figma.currentPage.selection.filter((n) => !n.getPluginData(KEY_OVERLAY));
+    return figma.currentPage.selection.filter((n) => {
+      try {
+        return !isOverlayLayer(n);
+      } catch (e) {
+        return false;
+      }
+    });
   }
   function isOnCurrentPage(node) {
     let p = node;
@@ -630,6 +636,31 @@
   }
   async function scopeRoots() {
     return livePinned();
+  }
+  function targetsAction() {
+    if (!overlayOn) return "show";
+    const live = livePinned();
+    if (!live.length) return "show";
+    const sel = currentSelection();
+    if (!sel.length) return "hide";
+    return shownFramesOf(sel, live).every((p) => p !== null) ? "hide" : "show";
+  }
+  function shownFramesOf(sel, live) {
+    const byId = new Map(live.map((n) => [n.id, n]));
+    return sel.slice(0, 500).map((n) => {
+      for (let p = n; p; p = p.parent) {
+        const hit = byId.get(p.id);
+        if (hit) return hit;
+      }
+      return null;
+    });
+  }
+  function hideAll() {
+    overlayOn = false;
+    pinned = null;
+    cache = null;
+    epoch++;
+    removeOverlay(true);
   }
   async function actionRoots() {
     const sel = currentSelection();
@@ -1341,7 +1372,9 @@
       platform: "",
       /** The platform it follows when nothing is picked on it. */
       platformAuto: DEFAULT_PLATFORM,
-      sizes: SIZES
+      sizes: SIZES,
+      /** What the Show / Hide button does now: 'show' or 'hide'. */
+      targets: overlayOn ? "hide" : "show"
     };
     try {
       loadComponentMarks();
@@ -1350,7 +1383,7 @@
       const first = sel[0];
       const sizeTargets = await sizeRoots();
       const sizeFirst = sizeTargets[0];
-      const state = __spreadProps(__spreadValues({}, blank), { count: sel.length, sizeCount: sizeTargets.length });
+      const state = __spreadProps(__spreadValues({}, blank), { count: sel.length, sizeCount: sizeTargets.length, targets: targetsAction() });
       const some = (list) => list.slice(0, 200);
       if (sizeFirst) {
         const picks = some(sizeTargets).map((n) => ownPlatform(n));
@@ -1372,7 +1405,13 @@
       }
       return state;
     } catch (e) {
-      if (isGoneError(e)) return blank;
+      if (isGoneError(e)) {
+        try {
+          return __spreadProps(__spreadValues({}, blank), { targets: targetsAction() });
+        } catch (e2) {
+          return blank;
+        }
+      }
       throw e;
     }
   }
@@ -1411,7 +1450,7 @@
     return `${first}${holdsLayers ? " Layers inside follow, unless they have their own pick." : ""}${tail}`;
   }
   var join = (a, b) => a ? `${a} ${b}` : b;
-  var saidNothingFound = false;
+  var nothingIn = null;
   async function refresh(message, mode = "full", careful = true, ifNothing) {
     loadComponentMarks();
     let s = null;
@@ -1440,17 +1479,18 @@
           s = null;
         } else {
           syncOverlay(s, careful || mode !== "fast");
+          const ids = nothingIn;
           if (!s.found.length && ifNothing) {
             message = join(message, ifNothing);
-            saidNothingFound = true;
-          } else if (s.found.length && saidNothingFound) {
-            saidNothingFound = false;
+            nothingIn = new Set(s.roots.map((r) => r.id));
+          } else if (ids && s.found.some((f) => isWithin(f.node, ids))) {
+            nothingIn = null;
             if (message === void 0) message = "";
           }
         }
       }
     }
-    if (!overlayOn) saidNothingFound = false;
+    if (!overlayOn) nothingIn = null;
     const noted = takeNotes();
     if (noted) message = join(message, noted);
     if (mode === "fast" && message === void 0) return s;
@@ -1506,32 +1546,57 @@
         break;
       }
       case "tt:overlay": {
-        if (overlayOn) {
-          overlayOn = false;
-          pinned = null;
-          cache = null;
-          epoch++;
-          removeOverlay(true);
-          await refresh("");
+        const action = targetsAction();
+        if ((msg.expect === "show" || msg.expect === "hide") && msg.expect !== action) {
+          await refresh();
           break;
         }
-        const roots = outermost(currentSelection());
-        if (!roots.length) {
+        const sel = outermost(currentSelection());
+        const live = livePinned();
+        if (action === "hide") {
+          const hit = new Set(shownFramesOf(sel, live));
+          const keep = sel.length ? live.filter((p) => !hit.has(p)) : [];
+          if (!keep.length) {
+            hideAll();
+            await refresh("");
+            break;
+          }
+          const hidden = live.filter((p) => keep.indexOf(p) < 0);
+          pinned = keep;
+          cache = null;
+          epoch++;
+          await refresh(`Hidden on ${namesOf(hidden)}. Still shown on ${namesOf(keep)}.`);
+          break;
+        }
+        if (!sel.length) {
           await refresh("Select a frame first.");
           break;
         }
-        pinned = roots.slice();
-        mainModeById.clear();
+        const liveIds = new Set(live.map((n) => n.id));
+        const added = sel.filter((n) => !isWithin(n, liveIds));
+        const first = !live.length;
+        pinned = outermost(live.concat(added));
+        if (first) mainModeById.clear();
         overlayOn = true;
+        cache = null;
         epoch++;
+        const nothing = `Nothing tappable found in ${namesOf(added)}.`;
         try {
-          await refresh("", "full", true, `Nothing tappable found in ${namesOf(roots)}.`);
+          const s = await refresh("", "full", true, first ? nothing : void 0);
+          if (s && !first) {
+            const addedIds = new Set(added.map((n) => n.id));
+            if (!s.found.some((f) => isWithin(f.node, addedIds))) {
+              nothingIn = addedIds;
+              figma.ui.postMessage({ type: "tt:note", message: nothing });
+            }
+          }
         } catch (e) {
-          overlayOn = false;
-          pinned = null;
-          cache = null;
-          epoch++;
-          removeOverlay(true);
+          if (first) hideAll();
+          else {
+            pinned = live;
+            cache = null;
+            epoch++;
+          }
           throw e;
         }
         break;
@@ -1681,7 +1746,9 @@
   }
   var selectionTimer;
   figma.on("selectionchange", () => {
-    if (overlayOn && watchedModes.some((w) => !isGone(w.node) && modesOf(w.node) !== w.modes)) {
+    const changed = watchedModes.filter((w) => !isGone(w.node) && modesOf(w.node) !== w.modes);
+    if (changed.some((w) => w.node.type === "COMPONENT" || w.node.type === "COMPONENT_SET")) mainModeById.clear();
+    if (overlayOn && changed.length) {
       pending.any = true;
       pending.full = true;
       scheduleLive();
@@ -1813,6 +1880,11 @@
       }
       const node = c.node;
       mainModeById.delete(c.id);
+      try {
+        if (!node.removed && (node.type === "COMPONENT" || node.type === "COMPONENT_SET")) mainModeById.clear();
+      } catch (e) {
+        mainModeById.clear();
+      }
       if (c.origin === "REMOTE" && !node.removed) {
         try {
           if (isOverlayLayer(node)) continue;
