@@ -400,15 +400,18 @@ function loadComponentMarks(): void {
   } catch (e) {
     readable = false
   }
-  if (!readable) notes.push('The saved "This component" choices could not be read, so they are not applied.')
+  if (!readable) notes.push('The saved choices for components could not be read, so they are not applied.')
   componentMarks = clean
 }
 
-/** The library key of the component a layer comes from (the set's key for a variant), with its name. */
-async function componentOf(node: SceneNode): Promise<{ key: string; name: string } | null> {
+/**
+ * The components a layer comes from, most specific first: its variant (or component), then the set the
+ * variant belongs to. A choice stored for either applies; the variant's wins. `name` is what a designer
+ * calls it: the set's name for a variant.
+ */
+async function componentOf(node: SceneNode): Promise<{ keys: string[]; name: string; remote: boolean } | null> {
   try {
-    // Variants share one choice, stored under their set.
-    if (node.type === 'COMPONENT_SET') return { key: node.key, name: node.name }
+    if (node.type === 'COMPONENT_SET') return { keys: [node.key], name: node.name, remote: false }
     let main: ComponentNode | null = null
     if (node.type === 'INSTANCE') {
       // Figma stopped answering a moment ago: do not wait for each of these in turn.
@@ -418,11 +421,16 @@ async function componentOf(node: SceneNode): Promise<{ key: string; name: string
     else if (node.type === 'COMPONENT') main = node
     if (!main) return null
     const set = main.parent && main.parent.type === 'COMPONENT_SET' ? main.parent : null
-    return set ? { key: set.key, name: set.name } : { key: main.key, name: main.name }
+    // A library component: its main cannot be selected in this file.
+    const remote = !!main.remote
+    return set ? { keys: [main.key, set.key], name: set.name, remote } : { keys: [main.key], name: main.name, remote }
   } catch (e) {
     return null // a missing or unreachable library component
   }
 }
+
+/** True for a main component or a set of variants: a choice made on one applies to every copy. */
+const isMain = (node: BaseNode) => node.type === 'COMPONENT' || node.type === 'COMPONENT_SET'
 
 /**
  * The component a layer is part of the build of, if any. Layers the designer placed
@@ -439,15 +447,18 @@ function ownerComponent(node: SceneNode): SceneNode | null {
 }
 
 /** What the plugin decides about a layer on its own, before any choice made for that one layer. */
-async function autoReason(node: SceneNode, anyComponentMarks: boolean): Promise<Reason | null> {
+async function autoReason(node: SceneNode, anyComponentMarks: boolean, ignoreKeys: readonly string[] = []): Promise<Reason | null> {
   if (node.type === 'COMPONENT_SET' || node.type === 'SECTION') return null
   const isComponent = node.type === 'INSTANCE' || node.type === 'COMPONENT'
   // What the designer chose for the component comes first, whatever the plugin would have guessed.
   if (isComponent && anyComponentMarks) {
     const c = await componentOf(node)
-    const forComponent = c ? componentMarks[c.key] : undefined
-    if (forComponent === 'yes') return 'component'
-    if (forComponent === 'no') return null
+    for (const key of c ? c.keys : []) {
+      if (ignoreKeys.indexOf(key) >= 0) continue
+      const forComponent = componentMarks[key]
+      if (forComponent === 'yes') return 'component'
+      if (forComponent === 'no') return null
+    }
   }
   if (isScreen(node)) return null
   // The state layer itself is never the tappable thing. (A variant may mention it in its name.)
@@ -1911,56 +1922,96 @@ interface Said {
 const problem = (text: string): Said => ({ shown: text, log: text })
 const done = (log: string, problems: readonly string[] = []): Said => ({ shown: problems.join(' '), log: [log].concat(problems).join(' ') })
 
-async function markSelection(value: 'yes' | 'no' | '', wholeComponent: boolean): Promise<Said> {
+/**
+ * Touch target on, off or auto for the selection. What it applies to follows Figma's own rule:
+ * - on a main component or a set of variants: every copy follows (as with any change to a main component);
+ *   a copy with its own choice keeps it, as an override does;
+ * - on anything else (a copy, a wrapper frame, a group, a layer inside a copy): that layer only.
+ */
+async function setTarget(value: 'yes' | 'no' | ''): Promise<Said> {
   const picked = currentSelection()
   if (!picked.length) return problem('Select a layer first.')
   // A touch-target container is the plugin's own frame, not a layer of the design.
   const sel = picked.filter((n) => !isWrapper(n))
   if (!sel.length) return problem(picked.length === 1 ? 'That is a touch-target container. Select the layer inside it.' : 'Those are touch-target containers. Select the layers inside them.')
 
-  if (wholeComponent) {
-    // Remember the choice for the component itself, so every copy in this file follows it.
-    loadComponentMarks() // start from what is stored: a teammate may have added to it
-    const names: string[] = []
-    for (const n of sel) {
-      const c = await componentOf(n)
-      if (!c) continue
-      if (value) componentMarks[c.key] = value
-      else delete componentMarks[c.key]
-      if (names.indexOf(c.name) < 0) names.push(c.name)
+  loadComponentMarks() // start from what is stored: a teammate may have added to it
+  let layers = 0
+  let refused = 0
+  const components: string[] = []
+  let registryChanged = false
+  for (const n of sel) {
+    try {
+      if (isMain(n)) {
+        const c = await componentOf(n)
+        if (!c) {
+          refused++
+          continue
+        }
+        // A choice stored on the main component's own layer (by an earlier version) would hide this one.
+        if (readData(n, KEY_MARK)) writeData(n, KEY_MARK, '')
+        // Its own key: a variant's choice stays with that variant, a set's with the whole set.
+        const key = c.keys[0]
+        if (value) componentMarks[key] = value
+        else delete componentMarks[key]
+        registryChanged = true
+        // A variant is named with its set, as a designer says it: Button (Type=Text).
+        const name = n.type === 'COMPONENT' && n.parent && n.parent.type === 'COMPONENT_SET' ? `${n.parent.name} (${n.name})` : n.name
+        if (components.indexOf(name) < 0) components.push(name)
+      } else {
+        writeData(n, KEY_MARK, value)
+        layers++
+        // An earlier version could set "every copy" from a copy of a library component, whose main is never on
+        // a page here. Auto on such a copy clears that choice, the way it was made.
+        if (!value && Object.keys(componentMarks).length) {
+          const c = await componentOf(n)
+          if (c && c.remote && c.keys.some((k) => componentMarks[k])) {
+            for (const k of c.keys) delete componentMarks[k]
+            registryChanged = true
+            if (components.indexOf(c.name) < 0) components.push(c.name)
+          }
+        }
+      }
+    } catch (e) {
+      if (isGoneError(e)) continue
+      refused++
     }
-    if (!names.length) return problem(sel.length === 1 ? 'The selected layer is not a component.' : 'None of the selected layers is a component.')
+  }
+  if (registryChanged) {
     writeData(figma.root, KEY_COMPONENTS, JSON.stringify(componentMarks))
     componentMarksRaw = ''
     loadComponentMarks()
-    const which = `every "${names.join('", "')}" in this file`
-    if (value === 'yes') return done(`Touch target on for ${which}.`)
-    if (value === 'no') return done(`Touch target off for ${which}.`)
-    return done(`Back to auto for ${which}.`)
   }
-
-  let changedCount = 0
-  for (const n of sel) {
-    try {
-      writeData(n, KEY_MARK, value)
-      changedCount++
-    } catch (e) {
-      // Counted below.
-    }
-  }
-  const refused = sel.length - changedCount
-  if (!changedCount) return problem('Figma did not allow that change.')
-  const which = `${changedCount} layer${changedCount === 1 ? '' : 's'}`
+  if (!layers && !components.length) return problem('Figma did not allow that change.')
   const issues: string[] = []
   if (refused) issues.push(`${refused} could not be changed.`)
   if (value === 'yes') {
     // A line, or anything else with no width or height, has no area to draw a target around.
-    const flat = sel.filter((n) => !(n.width > 0 && n.height > 0)).length
+    const flat = sel.filter((n) => !isMain(n) && !(n.width > 0 && n.height > 0)).length
     if (flat) issues.push(`${flat} ${flat === 1 ? 'has' : 'have'} no width or height, so no target can be drawn for ${flat === 1 ? 'it' : 'them'}.`)
   }
-  if (value === 'yes') return done(`Touch target on for ${which}.`, issues)
-  if (value === 'no') return done(`Touch target off for ${which}.`, issues)
-  return done(`Back to auto for ${which}.`, issues)
+  const what = [layers ? `${layers} layer${layers === 1 ? '' : 's'}` : '', components.length ? `every copy of "${components.join('", "')}" in this file` : ''].filter(Boolean).join(' and ')
+  const verb = value === 'yes' ? 'Touch target on for' : value === 'no' ? 'Touch target off for' : 'Back to auto for'
+  return done(`${verb} ${what}.`, issues)
+}
+
+/**
+ * What the picker shows for one layer: the choice that layer carries ('' for auto).
+ * - a main component: what its copies follow (its entry for every copy; an older choice on its own layer only if
+ *   it has none);
+ * - a copy of a library component: its own choice, else a choice an earlier version made for every copy of it
+ *   (it can only be cleared from a copy);
+ * - anything else: its own choice.
+ */
+function chosenFor(node: SceneNode, c: { keys: string[]; remote: boolean } | null): string {
+  if (isMain(node)) {
+    const forCopies = c && c.keys.length ? componentMarks[c.keys[0]] : undefined
+    if (forCopies) return forCopies
+  }
+  const own = readData(node, KEY_MARK)
+  if (own === 'yes' || own === 'no') return own
+  if (!isMain(node) && c && c.remote) for (const k of c.keys) if (componentMarks[k]) return componentMarks[k]
+  return ''
 }
 
 // ---------------------------------------------------------------------------
@@ -1979,13 +2030,7 @@ async function selectedState() {
     mark: '',
     /** What the plugin decides on its own, before any choice made for this one layer. */
     auto: 'not tappable' as Verdict,
-    isComponent: false,
-    componentMark: '',
-    /** What the plugin decides for the component with no choice made at all. */
-    componentAuto: 'not tappable' as Verdict,
     sizeCount: 0,
-    /** The size in effect on that layer, for the hint beside the picker ('' when the selection is mixed). */
-    sizeNow: '' as number | '',
     /** The platform picked on the layer itself ('' when it follows what is around it, 'mixed' when layers differ). */
     platform: '',
     /** The platform it follows when nothing is picked on it. */
@@ -2007,23 +2052,30 @@ async function selectedState() {
     const some = <T>(list: T[]) => list.slice(0, 200)
     if (sizeFirst) {
       const picks = some(sizeTargets).map((n) => ownPlatform(n))
-      const sizes = some(sizeTargets).map((n) => minFor(n))
       state.platform = picks.every((v) => v === picks[0]) ? picks[0] : 'mixed'
-      state.sizeNow = sizes.every((v) => v === sizes[0]) ? sizes[0] : ''
       state.platformAuto = inheritedPlatform(sizeFirst)
     }
     if (!first) return state
-    const marks = some(sel).map((n) => readData(n, KEY_MARK))
+    // The picker: what the selected layers carry, and what the plugin decides for them on auto.
+    // A copy is only asked which component it comes from when some choice is stored for a component.
+    const anyComponentMarks = Object.keys(componentMarks).length > 0
+    const infoOf = async (n: SceneNode) => (isMain(n) || anyComponentMarks ? componentOf(n) : null)
+    const marks: string[] = []
+    for (const n of some(sel)) marks.push(chosenFor(n, await infoOf(n)))
     state.mark = marks.every((v) => v === marks[0]) ? marks[0] : 'mixed'
-    state.auto = (await autoReason(first, Object.keys(componentMarks).length > 0)) ? 'tappable' : 'not tappable'
-    const c = await componentOf(first)
-    if (c) {
-      state.isComponent = true
-      state.componentMark = componentMarks[c.key] || ''
-      // A set is not drawn itself: what "auto" means for it is what its variants get.
-      const sample = first.type === 'COMPONENT_SET' ? first.children.filter((n) => n.type === 'COMPONENT')[0] : first
-      state.componentAuto = sample && (await autoReason(sample, false)) ? 'tappable' : 'not tappable'
+    // For a main component, "auto" is what its copies get without its own choice. A set is judged by its
+    // first variant's build alone: neither the set's choice nor that variant's own counts.
+    const sample = first.type === 'COMPONENT_SET' ? first.children.filter((n) => n.type === 'COMPONENT')[0] || first : first
+    const ignore: string[] = []
+    if (isMain(first)) {
+      const own = await componentOf(first)
+      if (own) ignore.push(own.keys[0])
+      if (sample !== first) {
+        const v = await componentOf(sample)
+        if (v) ignore.push(v.keys[0])
+      }
     }
+    state.auto = (await autoReason(sample, anyComponentMarks, ignore)) ? 'tappable' : 'not tappable'
     return state
   } catch (e) {
     // The selected layer was deleted while we were asking about it: there is nothing selected to describe.
@@ -2362,9 +2414,11 @@ async function handle(msg: { type: string; [k: string]: unknown }): Promise<void
       await refresh(done(parts.join(' '), issues))
       break
     }
+    case 'tt:target':
     case 'tt:mark': {
+      // tt:mark is the older name for the same picker, from before This layer and This component were one.
       const v = msg.value
-      await refresh(await markSelection(v === 'yes' || v === 'no' ? v : '', msg.component === true))
+      await refresh(await setTarget(v === 'yes' || v === 'no' ? v : ''))
       break
     }
   }
@@ -2676,8 +2730,9 @@ function classify(event: NodeChangeEvent): void {
     // Whatever changed on this layer, what was learned about its component is asked again.
     mainModeById.delete(c.id)
     // A change to a main component (or a set of variants) can change what every copy of it is: ask them all again.
+    // A deleted layer still reports its type, so a deleted main component counts too.
     try {
-      if (!node.removed && (node.type === 'COMPONENT' || node.type === 'COMPONENT_SET')) mainModeById.clear()
+      if (node.type === 'COMPONENT' || node.type === 'COMPONENT_SET') mainModeById.clear()
     } catch (e) {
       mainModeById.clear()
     }

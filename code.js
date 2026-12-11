@@ -569,12 +569,12 @@
     } catch (e) {
       readable = false;
     }
-    if (!readable) notes.push('The saved "This component" choices could not be read, so they are not applied.');
+    if (!readable) notes.push("The saved choices for components could not be read, so they are not applied.");
     componentMarks = clean;
   }
   async function componentOf(node) {
     try {
-      if (node.type === "COMPONENT_SET") return { key: node.key, name: node.name };
+      if (node.type === "COMPONENT_SET") return { keys: [node.key], name: node.name, remote: false };
       let main = null;
       if (node.type === "INSTANCE") {
         if (Date.now() < slowUntil) return null;
@@ -582,11 +582,13 @@
       } else if (node.type === "COMPONENT") main = node;
       if (!main) return null;
       const set = main.parent && main.parent.type === "COMPONENT_SET" ? main.parent : null;
-      return set ? { key: set.key, name: set.name } : { key: main.key, name: main.name };
+      const remote = !!main.remote;
+      return set ? { keys: [main.key, set.key], name: set.name, remote } : { keys: [main.key], name: main.name, remote };
     } catch (e) {
       return null;
     }
   }
+  var isMain = (node) => node.type === "COMPONENT" || node.type === "COMPONENT_SET";
   function ownerComponent(node) {
     let p = node.parent;
     while (p) {
@@ -596,14 +598,17 @@
     }
     return null;
   }
-  async function autoReason(node, anyComponentMarks) {
+  async function autoReason(node, anyComponentMarks, ignoreKeys = []) {
     if (node.type === "COMPONENT_SET" || node.type === "SECTION") return null;
     const isComponent = node.type === "INSTANCE" || node.type === "COMPONENT";
     if (isComponent && anyComponentMarks) {
       const c = await componentOf(node);
-      const forComponent = c ? componentMarks[c.key] : void 0;
-      if (forComponent === "yes") return "component";
-      if (forComponent === "no") return null;
+      for (const key of c ? c.keys : []) {
+        if (ignoreKeys.indexOf(key) >= 0) continue;
+        const forComponent = componentMarks[key];
+        if (forComponent === "yes") return "component";
+        if (forComponent === "no") return null;
+      }
     }
     if (isScreen(node)) return null;
     if (node.type !== "COMPONENT" && isStateLayerName(node.name)) return null;
@@ -1659,50 +1664,75 @@
   }
   var problem = (text) => ({ shown: text, log: text });
   var done = (log, problems = []) => ({ shown: problems.join(" "), log: [log].concat(problems).join(" ") });
-  async function markSelection(value, wholeComponent) {
+  async function setTarget(value) {
     const picked = currentSelection();
     if (!picked.length) return problem("Select a layer first.");
     const sel = picked.filter((n) => !isWrapper(n));
     if (!sel.length) return problem(picked.length === 1 ? "That is a touch-target container. Select the layer inside it." : "Those are touch-target containers. Select the layers inside them.");
-    if (wholeComponent) {
-      loadComponentMarks();
-      const names = [];
-      for (const n of sel) {
-        const c = await componentOf(n);
-        if (!c) continue;
-        if (value) componentMarks[c.key] = value;
-        else delete componentMarks[c.key];
-        if (names.indexOf(c.name) < 0) names.push(c.name);
+    loadComponentMarks();
+    let layers = 0;
+    let refused = 0;
+    const components = [];
+    let registryChanged = false;
+    for (const n of sel) {
+      try {
+        if (isMain(n)) {
+          const c = await componentOf(n);
+          if (!c) {
+            refused++;
+            continue;
+          }
+          if (readData(n, KEY_MARK)) writeData(n, KEY_MARK, "");
+          const key = c.keys[0];
+          if (value) componentMarks[key] = value;
+          else delete componentMarks[key];
+          registryChanged = true;
+          const name = n.type === "COMPONENT" && n.parent && n.parent.type === "COMPONENT_SET" ? `${n.parent.name} (${n.name})` : n.name;
+          if (components.indexOf(name) < 0) components.push(name);
+        } else {
+          writeData(n, KEY_MARK, value);
+          layers++;
+          if (!value && Object.keys(componentMarks).length) {
+            const c = await componentOf(n);
+            if (c && c.remote && c.keys.some((k) => componentMarks[k])) {
+              for (const k of c.keys) delete componentMarks[k];
+              registryChanged = true;
+              if (components.indexOf(c.name) < 0) components.push(c.name);
+            }
+          }
+        }
+      } catch (e) {
+        if (isGoneError(e)) continue;
+        refused++;
       }
-      if (!names.length) return problem(sel.length === 1 ? "The selected layer is not a component." : "None of the selected layers is a component.");
+    }
+    if (registryChanged) {
       writeData(figma.root, KEY_COMPONENTS, JSON.stringify(componentMarks));
       componentMarksRaw = "";
       loadComponentMarks();
-      const which2 = `every "${names.join('", "')}" in this file`;
-      if (value === "yes") return done(`Touch target on for ${which2}.`);
-      if (value === "no") return done(`Touch target off for ${which2}.`);
-      return done(`Back to auto for ${which2}.`);
     }
-    let changedCount = 0;
-    for (const n of sel) {
-      try {
-        writeData(n, KEY_MARK, value);
-        changedCount++;
-      } catch (e) {
-      }
-    }
-    const refused = sel.length - changedCount;
-    if (!changedCount) return problem("Figma did not allow that change.");
-    const which = `${changedCount} layer${changedCount === 1 ? "" : "s"}`;
+    if (!layers && !components.length) return problem("Figma did not allow that change.");
     const issues = [];
     if (refused) issues.push(`${refused} could not be changed.`);
     if (value === "yes") {
-      const flat = sel.filter((n) => !(n.width > 0 && n.height > 0)).length;
+      const flat = sel.filter((n) => !isMain(n) && !(n.width > 0 && n.height > 0)).length;
       if (flat) issues.push(`${flat} ${flat === 1 ? "has" : "have"} no width or height, so no target can be drawn for ${flat === 1 ? "it" : "them"}.`);
     }
-    if (value === "yes") return done(`Touch target on for ${which}.`, issues);
-    if (value === "no") return done(`Touch target off for ${which}.`, issues);
-    return done(`Back to auto for ${which}.`, issues);
+    const what = [layers ? `${layers} layer${layers === 1 ? "" : "s"}` : "", components.length ? `every copy of "${components.join('", "')}" in this file` : ""].filter(Boolean).join(" and ");
+    const verb = value === "yes" ? "Touch target on for" : value === "no" ? "Touch target off for" : "Back to auto for";
+    return done(`${verb} ${what}.`, issues);
+  }
+  function chosenFor(node, c) {
+    if (isMain(node)) {
+      const forCopies = c && c.keys.length ? componentMarks[c.keys[0]] : void 0;
+      if (forCopies) return forCopies;
+    }
+    const own = readData(node, KEY_MARK);
+    if (own === "yes" || own === "no") return own;
+    if (!isMain(node) && c && c.remote) {
+      for (const k of c.keys) if (componentMarks[k]) return componentMarks[k];
+    }
+    return "";
   }
   var overlayOn = false;
   async function selectedState() {
@@ -1712,13 +1742,7 @@
       mark: "",
       /** What the plugin decides on its own, before any choice made for this one layer. */
       auto: "not tappable",
-      isComponent: false,
-      componentMark: "",
-      /** What the plugin decides for the component with no choice made at all. */
-      componentAuto: "not tappable",
       sizeCount: 0,
-      /** The size in effect on that layer, for the hint beside the picker ('' when the selection is mixed). */
-      sizeNow: "",
       /** The platform picked on the layer itself ('' when it follows what is around it, 'mixed' when layers differ). */
       platform: "",
       /** The platform it follows when nothing is picked on it. */
@@ -1738,22 +1762,26 @@
       const some = (list) => list.slice(0, 200);
       if (sizeFirst) {
         const picks = some(sizeTargets).map((n) => ownPlatform(n));
-        const sizes = some(sizeTargets).map((n) => minFor(n));
         state.platform = picks.every((v) => v === picks[0]) ? picks[0] : "mixed";
-        state.sizeNow = sizes.every((v) => v === sizes[0]) ? sizes[0] : "";
         state.platformAuto = inheritedPlatform(sizeFirst);
       }
       if (!first) return state;
-      const marks = some(sel).map((n) => readData(n, KEY_MARK));
+      const anyComponentMarks = Object.keys(componentMarks).length > 0;
+      const infoOf = async (n) => isMain(n) || anyComponentMarks ? componentOf(n) : null;
+      const marks = [];
+      for (const n of some(sel)) marks.push(chosenFor(n, await infoOf(n)));
       state.mark = marks.every((v) => v === marks[0]) ? marks[0] : "mixed";
-      state.auto = await autoReason(first, Object.keys(componentMarks).length > 0) ? "tappable" : "not tappable";
-      const c = await componentOf(first);
-      if (c) {
-        state.isComponent = true;
-        state.componentMark = componentMarks[c.key] || "";
-        const sample = first.type === "COMPONENT_SET" ? first.children.filter((n) => n.type === "COMPONENT")[0] : first;
-        state.componentAuto = sample && await autoReason(sample, false) ? "tappable" : "not tappable";
+      const sample = first.type === "COMPONENT_SET" ? first.children.filter((n) => n.type === "COMPONENT")[0] || first : first;
+      const ignore = [];
+      if (isMain(first)) {
+        const own = await componentOf(first);
+        if (own) ignore.push(own.keys[0]);
+        if (sample !== first) {
+          const v = await componentOf(sample);
+          if (v) ignore.push(v.keys[0]);
+        }
       }
+      state.auto = await autoReason(sample, anyComponentMarks, ignore) ? "tappable" : "not tappable";
       return state;
     } catch (e) {
       if (isGoneError(e)) {
@@ -2051,9 +2079,10 @@
         await refresh(done(parts.join(" "), issues));
         break;
       }
+      case "tt:target":
       case "tt:mark": {
         const v = msg.value;
-        await refresh(await markSelection(v === "yes" || v === "no" ? v : "", msg.component === true));
+        await refresh(await setTarget(v === "yes" || v === "no" ? v : ""));
         break;
       }
     }
@@ -2296,7 +2325,7 @@
       const node = c.node;
       mainModeById.delete(c.id);
       try {
-        if (!node.removed && (node.type === "COMPONENT" || node.type === "COMPONENT_SET")) mainModeById.clear();
+        if (node.type === "COMPONENT" || node.type === "COMPONENT_SET") mainModeById.clear();
       } catch (e) {
         mainModeById.clear();
       }

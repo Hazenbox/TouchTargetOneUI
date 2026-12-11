@@ -67,7 +67,7 @@ const wrappersIn = (n) => { const out = []; const walk = (x) => { if (x.getPlugi
     await A.select([S.edit, S.del]); await W.run(500)
     report('two layers with different choices: This layer reads "mixed"', A.selected().mark === 'mixed' && health(W, A, 'mixed mark'), A.selected())
     await A.select([S.toolbar, S.card]); await W.run(500)
-    report('two frames with different platforms: Size reads "mixed"', A.selected().platform === 'mixed' && A.selected().sizeNow === '' && health(W, A, 'mixed size'), A.selected())
+    report('two frames with different platforms: Size reads "mixed"', A.selected().platform === 'mixed' && health(W, A, 'mixed size'), A.selected())
     await A.send('mark', { value: 'mixed', component: false })
     report('"mixed" is never stored as a choice', S.toolbar.tt('mark') === '' && health(W, A, 'mixed stored'), S.toolbar.tt('mark'))
     await A.send('mark', { value: 'banana', component: false })
@@ -120,10 +120,12 @@ const wrappersIn = (n) => { const out = []; const walk = (x) => { if (x.getPlugi
     report('a layer with nothing inside: "… now uses iOS targets (44)."', A.message() === '"Link" now uses iOS targets (44).', A.message())
     await A.send('mark', { value: 'yes', component: false })
     report('This layer on: "Touch target on for 1 layer."', A.message() === 'Touch target on for 1 layer.', A.message())
-    await A.select([S.send]); await A.send('mark', { value: 'no', component: true })
-    report('This component off: names the component', A.message() === 'Touch target off for every "Send" in this file.', A.message())
-    await A.send('mark', { value: '', component: true })
-    report('This component auto', A.message() === 'Back to auto for every "Send" in this file.', A.message())
+    // On a main component the choice reaches every copy, and the log says so.
+    const sendMain = new W.N('COMPONENT', 'Send', { w: 80, h: 32, x: 4000, y: 0 }); W.user(() => W.page.appendChild(sendMain))
+    await A.select([sendMain]); await A.send('target', { value: 'no' })
+    report('Touch target off on a main component: names every copy of it', A.message() === 'Touch target off for every copy of "Send" in this file.' && A.shown() === '', { log: A.message(), shown: A.shown() })
+    await A.send('target', { value: '' })
+    report('Touch target auto on a main component', A.message() === 'Back to auto for every copy of "Send" in this file.', A.message())
     await A.select([]); await A.send('mark', { value: 'yes', component: false })
     report('nothing selected: asks for a layer', A.message() === 'Select a layer first.', A.message())
   }
@@ -132,8 +134,10 @@ const wrappersIn = (n) => { const out = []; const walk = (x) => { if (x.getPlugi
   {
     const W = makeWorld(); const A = W.addPlugin('A'); await A.send('init')
     const set = new W.N('COMPONENT_SET', 'Button', { w: 300, h: 100, key: 'k-set' }); W.page.appendChild(set)
-    await A.select([set]); await W.run(300)
-    report('a selected component set is recognised as a component', A.selected().isComponent === true && health(W, A, 'set'), A.selected())
+    await A.select([set]); await A.send('target', { value: 'no' }); await W.run(300)
+    const stored = JSON.parse(W.root.getSharedPluginData('touchtargets', 'components') || '{}')
+    report('a selected component set is treated as a main component: the choice is stored for the whole set', stored['k-set'] === 'no' && A.selected().mark === 'no' && /every copy of "Button"/.test(A.message()) && health(W, A, 'set'), { stored, sel: A.selected() })
+    await A.send('target', { value: '' })
     const big = new W.N('INSTANCE', 'Template', { w: 360, h: 500, x: 600, y: 0, main: { key: 'k-tpl', name: 'Template', parent: null } }); W.page.appendChild(big)
     await A.select([big]); await A.send('mark', { value: 'yes', component: true }); await A.send('overlay'); await W.run(3000)
     report('"This component: on" is honoured even for a screen-sized component', !!rect(W, 'Template') && health(W, A, 'big component'), names(W))
@@ -174,7 +178,7 @@ const wrappersIn = (n) => { const out = []; const walk = (x) => { if (x.getPlugi
   {
     const W = makeWorld(); const S = scene(W); const A = W.addPlugin('A'); await A.send('init')
     // One component choice is stored, so the plugin has to ask Figma which component each instance comes from.
-    await A.select([S.send]); await A.send('mark', { value: 'no', component: true })
+    W.setTT(W.root, 'components', JSON.stringify({ 'k-Send': 'no' }))
     for (let i = 0; i < 6; i++) S.screen.appendChild(button(W, 'Stuck ' + i, { w: 24, h: 24, x: 20 + i * 60, y: 760, mainHangs: true }))
     await W.run(8000)
     const t0 = W.clock.now
@@ -283,7 +287,7 @@ const wrappersIn = (n) => { const out = []; const walk = (x) => { if (x.getPlugi
     const set = new W.N('COMPONENT_SET', 'Button', { w: 300, h: 100, key: 'k-set' }); W.page.appendChild(set)
     const v = new W.N('COMPONENT', 'Size=Small', { w: 80, h: 32, key: 'k-v1' }); set.appendChild(v); v.appendChild(new W.N('RECTANGLE', 'State layer', { w: 80, h: 32 }))
     await A.select([set]); await W.run(300)
-    report('a component set with tappable variants reads "auto (on)" for This component', A.selected().isComponent && A.selected().componentAuto === 'tappable' && health(W, A, 'set auto'), A.selected())
+    report('a component set with tappable variants reads "auto (on)"', A.selected().auto === 'tappable' && A.selected().mark === '' && health(W, A, 'set auto'), A.selected())
   }
   summary()
 })().catch((e) => { console.log('ISSUE harness crashed', e && e.stack || e) })

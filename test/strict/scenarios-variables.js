@@ -74,15 +74,16 @@ async function fresh(o = {}, lib = {}) {
     report('parts of a control get none: StateLayer, Loading, ContentWrapper', !rect(W, 'StateLayer') && !rect(W, 'Loading') && !rect(W, 'ContentWrapper'), got)
     report('exactly the six controls are shown, with no errors', got.length === 6 && health(W, A, 'modes'), got)
     await A.select([S.iconButton])
-    report('the panel says "auto (on)" for the selected IconButton', A.selected().auto === 'tappable' && A.selected().componentAuto === 'tappable', A.selected())
+    report('the panel says "auto (on)" for the selected IconButton', A.selected().auto === 'tappable', A.selected())
     await A.select([S.icon])
     report('...and "auto (off)" for the Icon', A.selected().auto === 'not tappable', A.selected())
     await A.select([S.iconButton]); await A.send('mark', { value: 'no', component: false }); await W.run(2000)
     report('"This layer: off" removes the IconButton target only', !rect(W, 'IconButton') && !!rect(W, 'Close'), names(W))
     await A.send('mark', { value: '', component: false }); await W.run(2000)
-    await A.send('mark', { value: 'no', component: true }); await W.run(2000)
-    report('"This component: off" removes both icon buttons, keeps the rest', !rect(W, 'IconButton') && !rect(W, 'Close') && !!rect(W, 'Slotted') && !!rect(W, 'Apply'), names(W))
-    await A.send('mark', { value: '', component: true }); await W.run(2000)
+    // Both copies selected (as Figma's "Select all matching layers" does): off for both.
+    await A.select([S.iconButton, S.close]); await A.send('target', { value: 'no' }); await W.run(2000)
+    report('Touch target off with both icon buttons selected: both go, the rest stay', !rect(W, 'IconButton') && !rect(W, 'Close') && !!rect(W, 'Slotted') && !!rect(W, 'Apply'), names(W))
+    await A.send('target', { value: '' }); await W.run(2000)
     report('back to auto: both return', !!rect(W, 'IconButton') && !!rect(W, 'Close') && health(W, A, 'mode marks'), names(W))
   }
   // any of the four states counts; other collections' modes never do
@@ -268,7 +269,8 @@ async function fresh(o = {}, lib = {}) {
     const ib = K2.bare('IconButton', L2, { x: 100, y: 10 }); screen.appendChild(ib)
     const other = K2.layered('Other', L2, { x: 200, y: 10 }); screen.appendChild(other)
     const A2 = W2.addPlugin('A'); await A2.send('init')
-    await A2.select([other]); await A2.send('mark', { value: 'yes', component: true })
+    // A choice stored for a component, so the plugin has to ask Figma which component each copy comes from.
+    W2.setTT(W2.root, 'components', JSON.stringify({ 'k-Button': 'yes' }))
     await A2.select([screen]); await A2.send('overlay'); await W2.run(20000)
     const one = !!rect(W2, 'IconButton')
     await A2.send('overlay'); await A2.send('overlay'); await W2.run(20000)
@@ -354,7 +356,8 @@ async function fresh(o = {}, lib = {}) {
     const { W, S, A } = await fresh()
     await A.select([S.screen]); await A.send('size', { value: 'android' })
     await A.select([S.close]); await A.send('mark', { value: 'no', component: false })
-    await A.select([S.day]); await A.send('mark', { value: 'no', component: true })
+    const dayMain = new W.N('COMPONENT', 'SelectableSingleTextButton', { w: 40, h: 40, x: 3000, y: 0, key: 'k-SelectableSingleTextButton' }); W.user(() => W.page.appendChild(dayMain)); W.raw(S.day)._main = dayMain
+    await A.select([dayMain]); await A.send('target', { value: 'no' })
     await A.select([S.screen]); await A.send('apply'); await W.run(1000)
     const shared = (n, k) => n.getSharedPluginData(NS, k)
     const stored = { platform: shared(S.screen, 'platform'), mark: shared(S.close, 'mark'), components: shared(W.root, 'components'), container: shared(S.slotted.parent, 'container') }
@@ -386,7 +389,8 @@ async function fresh(o = {}, lib = {}) {
     await A.select([S.screen]); await A.send('size', { value: '' }); await W.run(1500)
     const t2 = rect(W, 'Apply')
     report('Size set back to auto on a frame an earlier version set to Android: really back to iOS', !!t2 && t2.height === 44 && S.screen.getPluginData('tt-platform') === '' && A.selected().platform === '', t2 && t2.height)
-    await A.select([S.iconButton]); await A.send('mark', { value: 'no', component: true }); await W.run(1500)
+    const ibMain = new W.N('COMPONENT', 'IconButton', { w: 24, h: 24, x: 3000, y: 0, key: 'k-IconButton' }); W.user(() => W.page.appendChild(ibMain)); W.raw(S.iconButton)._main = ibMain; W.raw(S.close)._main = ibMain
+    await A.select([ibMain]); await A.send('target', { value: 'no' }); await W.run(1500)
     const merged = JSON.parse(W.root.getSharedPluginData(NS, 'components') || '{}')
     report('a new "This component" choice keeps the earlier ones: both are in the shared copy, the old copy is cleared', merged['k-SelectableSingleTextButton'] === 'no' && merged['k-IconButton'] === 'no' && W.root.getPluginData('tt-components') === '' && !rect(W, 'SelectableSingleTextButton') && !rect(W, 'IconButton'), merged)
     await A.select([S.screen]); await A.send('remove'); await W.run(1500)

@@ -2,7 +2,7 @@
 // Usage: npm run smoke
 const { spawnSync } = require('child_process')
 const path = require('path')
-const files = ['scenarios-panel.js', 'scenarios-live.js', 'scenarios-races.js', 'scenarios-containers.js', 'scenarios-semantics.js', 'scenarios-misc.js', 'scenarios-audit.js', 'scenarios-variables.js', 'scenarios-screens.js', 'scenarios-notes.js', 'scenarios-scale.js']
+const files = ['scenarios-panel.js', 'scenarios-live.js', 'scenarios-races.js', 'scenarios-containers.js', 'scenarios-semantics.js', 'scenarios-misc.js', 'scenarios-audit.js', 'scenarios-variables.js', 'scenarios-screens.js', 'scenarios-notes.js', 'scenarios-picker.js', 'scenarios-scale.js']
 let held = 0, issues = 0
 for (const f of files) {
   const r = spawnSync(process.execPath, [path.join(__dirname, f)], { encoding: 'utf8', timeout: 600000 })

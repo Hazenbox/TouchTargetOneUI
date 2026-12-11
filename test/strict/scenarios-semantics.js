@@ -41,7 +41,7 @@ const abs = (r) => { const b = r.absoluteBoundingBox; return { x: b.x, y: b.y, w
     const big = new W.N('INSTANCE', 'Sheet', { w: 360, h: 500, x: 4000, y: 0, main: { key: 'k-sheet', name: 'Sheet', parent: null } })
     W.user(() => W.page.appendChild(big))
     await A.select([big]); await A.send('mark', { value: 'yes', component: true }); await A.send('overlay'); await W.run(2000)
-    report('"This component: on" on a 360 x 500 instance placed on the page: a target is drawn', !!rect(W, 'Sheet'), `panel: This component = ${A.selected().componentMark}, This layer = auto (${A.selected().auto}); message ${JSON.stringify(A.message())}`)
+    report('"This component: on" on a 360 x 500 instance placed on the page: a target is drawn', !!rect(W, 'Sheet'), `panel: Apply to a layer = ${A.selected().mark} / auto (${A.selected().auto}); message ${JSON.stringify(A.message())}`)
     await A.send('overlay')
     W.user(() => S.screen.appendChild(big)); await A.select([big]); await A.send('overlay'); await W.run(2000)
     report('  ...the same instance inside a screen: a target is drawn', !!rect(W, 'Sheet'), names(W))
@@ -50,16 +50,24 @@ const abs = (r) => { const b = r.absoluteBoundingBox; return { x: b.x, y: b.y, w
   {
     const { W, S, A } = await fresh()
     await A.select([S.screen]); await A.send('overlay')
-    await A.select([S.send]); await A.send('mark', { value: 'no', component: true }); await A.send('mark', { value: 'yes', component: false }); await W.run(2000)
-    const one = !!rect(W, 'Send')
-    await A.send('mark', { value: 'yes', component: true }); await A.send('mark', { value: 'no', component: false }); await W.run(2000)
-    const two = !rect(W, 'Send')
-    await A.send('mark', { value: '', component: false }); await W.run(2000)
-    const three = !!rect(W, 'Send') && A.selected().auto === 'tappable'
-    await A.send('mark', { value: 'no', component: true }); await W.run(2000)
-    const four = !rect(W, 'Send') && A.selected().auto === 'not tappable' && A.selected().componentAuto === 'tappable'
-    await A.send('mark', { value: '', component: true }); await W.run(2000)
-    report('layer choice beats component choice; clearing each falls back correctly; panel wording follows', one && two && three && four && !!rect(W, 'Send') && health(W, A, 'conflict'), [one, two, three, four])
+    // Send is a copy of a main component on the canvas: a choice on the main reaches every copy, a copy's own choice wins.
+    const main = new W.N('COMPONENT', 'Send', { w: 80, h: 32, x: 4000, y: 0, key: 'k-Send' }); W.attach(main, new W.N('RECTANGLE', 'State layer', { w: 80, h: 32 })); W.user(() => W.page.appendChild(main))
+    W.raw(S.send)._main = main
+    await A.select([main]); await A.send('target', { value: 'no' })
+    await A.select([S.send]); await A.send('target', { value: 'yes' }); await W.run(2000)
+    const one = !!rect(W, 'Send') && A.selected().mark === 'yes'
+    await A.select([main]); await A.send('target', { value: 'yes' })
+    await A.select([S.send]); await A.send('target', { value: 'no' }); await W.run(2000)
+    const two = !rect(W, 'Send') && A.selected().mark === 'no'
+    await A.send('target', { value: '' }); await W.run(2000)
+    const three = !!rect(W, 'Send') && A.selected().mark === '' && A.selected().auto === 'tappable'
+    await A.select([main]); await A.send('target', { value: 'no' }); await W.run(2000)
+    await A.select([S.send])
+    const four = !rect(W, 'Send') && A.selected().mark === '' && A.selected().auto === 'not tappable'
+    await A.select([main])
+    const fourMain = A.selected().mark === 'no' && A.selected().auto === 'tappable'
+    await A.send('target', { value: '' }); await W.run(2000)
+    report('a copy\'s own choice beats its main component\'s; clearing each falls back; the picker shows each layer\'s own choice and what auto means', one && two && three && four && fourMain && !!rect(W, 'Send') && health(W, A, 'conflict'), [one, two, three, four, fourMain])
   }
   // e. Platform picked on nested levels, then cleared
   {
@@ -72,9 +80,9 @@ const abs = (r) => { const b = r.absoluteBoundingBox; return { x: b.x, y: b.y, w
     await A.select([S.edit]); await A.send('size', { value: 'android' }); steps.push([size('Edit'), size('Delete'), size('Nav item')])
     await A.select([S.toolbar]); await A.send('size', { value: '' }); steps.push([size('Edit'), size('Delete'), A.selected().platformAuto])
     await A.select([S.screen]); await A.send('size', { value: '' }); steps.push([size('Edit'), size('Delete'), size('Nav item'), A.selected().platformAuto])
-    await A.select([S.edit]); steps.push([A.selected().platform, A.selected().sizeNow])
-    await A.send('size', { value: '' }); steps.push([size('Edit'), A.selected().platformAuto, A.selected().sizeNow])
-    const want = [['48x48', '48x48'], ['44x44', '48x48'], ['48x48', '44x44', '48x48'], ['48x48', '48x48', 'android'], ['48x48', '44x44', '44x44', 'ios'], ['android', 48], ['44x44', 'ios', 44]]
+    await A.select([S.edit]); steps.push([A.selected().platform])
+    await A.send('size', { value: '' }); steps.push([size('Edit'), A.selected().platformAuto])
+    const want = [['48x48', '48x48'], ['44x44', '48x48'], ['48x48', '44x44', '48x48'], ['48x48', '48x48', 'android'], ['48x48', '44x44', '44x44', 'ios'], ['android'], ['44x44', 'ios']]
     report('platform on screen > toolbar > button, cleared from the middle outwards: every step right', JSON.stringify(steps) === JSON.stringify(want) && health(W, A, 'platform'), steps)
     // nothing selected: the picker acts on the pinned frame
     await A.select([]); await A.send('size', { value: 'android' })

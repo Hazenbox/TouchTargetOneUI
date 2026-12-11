@@ -24,7 +24,6 @@
   .tt .row { display: flex; align-items: center; gap: 6px; min-height: 40px; padding: 0 8px 0 16px; }
   .tt .label { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; font-weight: 400; white-space: nowrap; overflow: hidden; }
   .tt .label.title { font-weight: 500; }
-  .tt .hint { color: var(--tt-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
   .tt .caption { margin: -6px 0 6px; padding: 0 12px 0 16px; color: var(--tt-muted); font-size: 11px; }
   .tt button, .tt select {
     font: inherit; font-size: 11px; font-weight: 400; height: 24px; border-radius: 6px;
@@ -97,16 +96,12 @@
       <button class="control" id="ttOverlay">Show</button>
     </div>
     <div class="row">
-      <span class="label">Size<span class="hint" id="ttSizeHint"></span></span>
+      <span class="label">Size</span>
       <span class="pick"><select id="ttSize" aria-label="Size" title="Pick iOS or Android on a frame. Layers inside it follow."></select></span>
     </div>
     <div class="row">
-      <span class="label">This layer</span>
-      <span class="pick"><select id="ttLayer" aria-label="Touch target for this layer" title="Touch target for the selected layer. Change it when the plugin gets a layer wrong."></select></span>
-    </div>
-    <div class="row">
-      <span class="label">This component</span>
-      <span class="pick"><select id="ttComponent" aria-label="Touch target for this component" title="Touch target for every copy of this component in the file."></select></span>
+      <span class="label">Apply to a layer</span>
+      <span class="pick"><select id="ttTarget" aria-label="Apply to a layer" title="On a main component, every copy in this file follows. On anything else, that layer only."></select></span>
     </div>
 
     <div class="row">
@@ -135,7 +130,7 @@
       <p><span class="swatch" style="background:#e6940d"></span>Smaller than the platform size, at least 24 × 24.</p>
       <p><span class="swatch" style="background:#db3333"></span>Under 24 × 24.</p>
       <h3>What counts as tappable</h3>
-      <p>A component with a State layer, or with an Interaction state mode (idle, hover, pressed, focus). Turn any layer on or off with This layer or This component.</p>
+      <p>A component with a State layer, or with an Interaction state mode (idle, hover, pressed, focus). Turn any layer on or off with Apply to a layer. On a main component, every copy follows.</p>
       <h3>Show</h3>
       <p>Draws the targets over the selected screen. Nothing in your design moves. They stay until you press Hide.</p>
       <h3>Add containers</h3>
@@ -212,7 +207,6 @@
     // Size: the platform picked on the selected frame. Layers inside follow it, shown as auto.
     if (!sel.sizeCount) {
       setOptions($('ttSize'), [['', 'select a frame']], '', true)
-      $('ttSizeHint').textContent = ''
     } else {
       const sizes = [
         ['', 'auto (' + platformName(sel.platformAuto) + ')'],
@@ -222,20 +216,13 @@
       // Several layers selected that do not agree: say so, as Figma does.
       if (sel.platform === 'mixed') sizes.unshift(['mixed', 'mixed'])
       setOptions($('ttSize'), sizes, sel.platform, false)
-      $('ttSizeHint').textContent = sel.sizeNow ? sel.sizeNow + ' × ' + sel.sizeNow : ''
     }
     if (!sel.count) {
-      setOptions($('ttLayer'), [['', 'select a layer']], '', true)
-      setOptions($('ttComponent'), [['', 'select a layer']], '', true)
+      setOptions($('ttTarget'), [['', 'select a layer']], '', true)
     } else {
-      const layer = sel.count > 1 ? [['', 'auto'], ['yes', 'on'], ['no', 'off']] : [['', 'auto (' + word(sel.auto) + ')'], ['yes', 'on'], ['no', 'off']]
-      if (sel.mark === 'mixed') layer.unshift(['mixed', 'mixed'])
-      setOptions($('ttLayer'), layer, sel.mark, false)
-      if (sel.isComponent) {
-        setOptions($('ttComponent'), [['', 'auto (' + word(sel.componentAuto) + ')'], ['yes', 'on'], ['no', 'off']], sel.componentMark, false)
-      } else {
-        setOptions($('ttComponent'), [['', 'no component']], '', true)
-      }
+      const options = sel.count > 1 ? [['', 'auto'], ['yes', 'on'], ['no', 'off']] : [['', 'auto (' + word(sel.auto) + ')'], ['yes', 'on'], ['no', 'off']]
+      if (sel.mark === 'mixed') options.unshift(['mixed', 'mixed'])
+      setOptions($('ttTarget'), options, sel.mark, false)
     }
     // "Select a frame first." has done its job once something is selected.
     if (messageIsPrompt && (sel.count || sel.sizeCount)) showMessage('')
@@ -300,8 +287,7 @@
   // answer from the plugin shows what is really set.
   // "mixed" only describes the selection; it is not something to set.
   $('ttSize').onchange = () => { if ($('ttSize').value !== 'mixed') post('size', { value: $('ttSize').value }) }
-  $('ttLayer').onchange = () => { if ($('ttLayer').value !== 'mixed') post('mark', { value: $('ttLayer').value, component: false }) }
-  $('ttComponent').onchange = () => post('mark', { value: $('ttComponent').value, component: true })
+  $('ttTarget').onchange = () => { if ($('ttTarget').value !== 'mixed') post('target', { value: $('ttTarget').value }) }
 
   // Resizing: drag the corner with the main mouse button. The plugin keeps the window at least as tall as the panel.
   const grip = $('ttGrip')

@@ -6,7 +6,7 @@ A Figma plugin that shows and checks touch targets, built as one accordion secti
 
 - **Targets: Show / Hide.** Draws each tappable layer's hit area over the selected frame: green is full size, amber is reduced, red is too small. Nothing in the design moves. Targets follow the design as you edit: moving or resizing a layer moves its target a moment later. You can show targets on several screens: select another screen and press Show, and the first keeps its targets. Each screen keeps them until you press Hide with it (or a layer in it) selected. With nothing selected, Hide hides them on every screen. The button says what it will do for what is selected.
 - **Size.** Pick `iOS – 44` or `Android – 48` on a frame. These are the platforms' own minimums: Apple's guidelines ask for a 44 × 44 pt hit region, and Material Design and Google's Android accessibility guidance ask for 48 × 48 dp. Every layer inside the frame follows and shows `auto (iOS)` or `auto (Android)`. A nested frame can pick its own. With nothing picked anywhere, iOS is used.
-- **This layer / This component.** Turn a touch target on or off for one layer, or for every copy of a component in the file. Use it when the plugin gets a layer wrong. Your choice always wins over what the plugin would decide.
+- **Apply to a layer.** Turn a touch target on or off when the plugin gets a layer wrong; your choice always wins over what the plugin would decide. What it applies to follows Figma's own rule. On a main component (or a set of variants), every copy in this file follows, as with any change to a main component. On anything else (a copy, a wrapper frame, a group, a layer inside a copy), that layer only; a copy's own choice beats its main's, as an override does. A wrapper frame set to on gets a target, and a component inside it keeps its own. To change many copies of a library component at once, select them all (Select all matching layers).
 - **Containers: Add / Remove.** Add wraps small tappable layers in a frame of the target size, so the layout shifts. Remove undoes it.
 - **Notes for instances.** A container can't be added inside a component instance. When Add skips layers for that reason, a note appears beside the screen for the outermost instance (HeaderNative, not the PrimaryNav or icon buttons inside it): "Container touch targets can't be applied to an instance. Apply on <Component>.", with an arrow to each copy of it (up to six). A note goes on the side of the screen its copy is nearer to; if that would cover another frame, it moves to the other side, then above or below the screen. Notes are drawn with the targets (Add shows them if they were off) and go when you press Hide or Remove. When the main component is in the same file, its name in the note links to it.
 - **ⓘ beside the title** opens a short explanation in a bottom sheet.
@@ -23,7 +23,7 @@ A component is tappable when either of these is true:
 
 Only components and their copies are found this way. A mode set on a plain frame (to preview its contents in a state) does not make the frame a control.
 
-Layers inside nested components and slots are checked on their own, so a card is not tappable just because it holds a button. A plain frame with a state layer directly inside it (a detached button) and any layer with a prototype tap also count. A detached control that has no state layer is not found: turn it on with This layer. A screen-sized layer (320 × 480 or larger) is treated as a screen, not a control.
+Layers inside nested components and slots are checked on their own, so a card is not tappable just because it holds a button. A plain frame with a state layer directly inside it (a detached button) and any layer with a prototype tap also count. A detached control that has no state layer is not found: turn it on with Apply to a layer. A screen-sized layer (320 × 480 or larger) is treated as a screen, not a control.
 
 Where two targets would collide, each one shifts away from its neighbour and still contains its own layer, so two small icons side by side can both get a full target. A screen keeps its targets inside itself; smaller frames shown together compete with each other, so targets drawn together never overlap.
 
@@ -78,13 +78,13 @@ The mock is not Figma: real auto layout, Figma's undo stack and its speed can on
 
 ## Where choices are stored
 
-This layer, This component, Size and the note on each container are stored in the file as shared plugin data, under the namespace `touchtargets`. They do not depend on this plugin's id, and another plugin can read them:
+Apply to a layer, Size and the note on each container are stored in the file as shared plugin data, under the namespace `touchtargets`. They do not depend on this plugin's id, and another plugin can read them:
 
 | Key | On | Value |
 | --- | --- | --- |
 | `mark` | a layer | `yes` or `no` |
 | `platform` | a layer | `ios` or `android` |
-| `components` | the document | JSON: component key → `yes` or `no` |
+| `components` | the document | JSON: component key (a variant's or a set's) → `yes` or `no` |
 | `container` | a container frame | JSON: how the layer inside was sized before |
 
 Earlier versions stored these privately (`tt-mark`, `tt-platform`, `tt-components`, `tt-wrapper`). When a page is opened with the plugin running, what is stored on that page is copied to shared data. A page that has not been opened with this version yet, and choices on layers inside a component instance, are still read from the old place, which only this plugin id can do.
