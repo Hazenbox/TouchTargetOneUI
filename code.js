@@ -282,7 +282,9 @@
       placedBoxes.push(box);
       const lines = [];
       const arrows = [];
-      for (const t of it.targets) {
+      const reach = (t) => side === "left" ? t.x : side === "right" ? -right(t) : side === "above" ? t.y : -bottom(t);
+      const nearest = it.targets.slice().sort((a, b) => reach(a) - reach(b) || Math.abs(cy(a) - cy(box)) - Math.abs(cy(b) - cy(box)))[0];
+      for (const t of [nearest]) {
         const lane = lanes.get(key) || 0;
         lanes.set(key, lane + 1);
         const step = Math.min(lane, 5) * 4;
@@ -987,11 +989,10 @@
     }
   }
   function removeLeftoverOverlays() {
-    if (!earlierSessions.length) return;
     figma.currentPage.findChildren((n) => {
       if (n.type !== "FRAME" || n.getSharedPluginData(SHARED, KEY_STATE) !== "") return false;
       const tag = n.getPluginData(KEY_OVERLAY);
-      return isSessionTag(tag) && earlierSessions.indexOf(tag) >= 0;
+      return isSessionTag(tag) && tag !== SESSION;
     }).forEach((n) => n.remove());
   }
   function newTarget(frame, forId) {
@@ -1274,7 +1275,7 @@
         lines.push(n.lines.get(i));
         arrows.push(n.arrows.get(i));
       }
-      noteDrawn.set(key, { box: n.box, text, lines, arrows, sig: "", textSig: "" });
+      noteDrawn.set(key, { box: n.box, text, lines, arrows, sig: "", textSig: "", styled: "" });
       for (const x of [n.box, text, ...lines, ...arrows]) own(x.id);
     });
     for (const x of extra) {
@@ -1286,9 +1287,76 @@
   }
   var instanceNotes = [];
   var noteDrawn = /* @__PURE__ */ new Map();
-  var MAX_ARROWS = 6;
+  var MAX_ARROWS = 1;
   var rgb = (hex) => ({ r: parseInt(hex.slice(1, 3), 16) / 255, g: parseInt(hex.slice(3, 5), 16) / 255, b: parseInt(hex.slice(5, 7), 16) / 255 });
-  var NOTE = { width: 283, padding: 12, radius: 4, fill: rgb("#FFE5D9"), text: rgb("#1C0500"), line: rgb("#F2B391"), size: 12, lineHeight: 16, gap: 48 };
+  var NOTE = { width: 283, padX: 12, padY: 10, radius: 12, fill: rgb("#FFDEC5"), text: rgb("#180200"), textOpacity: 0.7851766347885132, line: rgb("#FFDEC5"), lineWeight: 3, lineRadius: 11, size: 12, lineHeight: 18, gap: 48 };
+  var ONEUI_NOTE = {
+    fill: "093ec62b042dd50ce6f58d33b90ee5a2f629e632",
+    // colour/surface/surface (15 Brand)
+    text: "40daa2243173c0b739b64bbd2657b891d7932103",
+    // colour/content/medium (15 Brand)
+    padX: "6e80f29db4b01368e0b4c490b5d15e8199f83c11",
+    // dimensions/spacings/3 (15 Brand)
+    padY: "5e62011e1d1ee0e658b652004222f3ef68c4ec59",
+    // dimensions/spacings/2-5 (15 Brand)
+    textStyle: "a01bfce431c435be9513b6dc40a3143c281a5234",
+    // body/XS/low
+    modes: [
+      ["78bba76028eed9d021e6fba2844aac06108aae9b", "warning"],
+      // 01 Appearance
+      ["367c97792c88ab4f266c9e8ee5d0dfc7bc5b1ba0", "subtle"],
+      // 03 Surface
+      ["bf11f46cc58cb243339e1bd1df4e8cad3fbfc0c8", "2500-1300"],
+      // 16 Parent range
+      ["25e11885c839544ec877592b3466f3a3baf67e7c", "2500"]
+      // 18 Parent >1200
+    ]
+  };
+  var noteTokens = null;
+  var noteTokensTried = false;
+  var modesSetOn = "";
+  async function loadNoteTokens() {
+    if (noteTokensTried) return;
+    noteTokensTried = true;
+    const variable = async (key) => {
+      try {
+        return await bounded(figma.variables.importVariableByKeyAsync(key), null, 8e3);
+      } catch (e) {
+        return null;
+      }
+    };
+    const fill = await variable(ONEUI_NOTE.fill);
+    const text = await variable(ONEUI_NOTE.text);
+    const padX = await variable(ONEUI_NOTE.padX);
+    const padY = await variable(ONEUI_NOTE.padY);
+    let style = null;
+    try {
+      const st = await bounded(figma.importStyleByKeyAsync(ONEUI_NOTE.textStyle), null, 8e3);
+      if (st && st.type === "TEXT") {
+        await figma.loadFontAsync(st.fontName);
+        style = st;
+      }
+    } catch (e) {
+      style = null;
+    }
+    const modes = [];
+    for (const [key, modeName] of ONEUI_NOTE.modes) {
+      try {
+        const list = await bounded(figma.teamLibrary.getVariablesInLibraryCollectionAsync(key), [], 8e3);
+        let one = null;
+        for (const lv of list.slice(0, 3)) {
+          one = await variable(lv.key);
+          if (one) break;
+        }
+        const collection = one ? await bounded(figma.variables.getVariableCollectionByIdAsync(one.variableCollectionId), null, 8e3) : null;
+        const mode = collection ? collection.modes.find((m) => m.name === modeName) : void 0;
+        if (collection && mode) modes.push({ collection, modeId: mode.modeId });
+      } catch (e) {
+      }
+    }
+    noteTokens = fill && text && modes.length === ONEUI_NOTE.modes.length ? { fill, text, padX, padY, style, modes } : null;
+    if (!noteTokens) notes.push("The OneUI Foundations library is not available in this file, so the notes use fixed colours.");
+  }
   var NOTE_LEAD = "Container touch targets can't be applied to an instance. Apply on ";
   var noteFonts = null;
   async function loadNoteFonts() {
@@ -1397,13 +1465,17 @@
     return out;
   }
   var rectOfBox = (b) => ({ x: b.x, y: b.y, w: b.width, h: b.height });
+  function notePaint(color, variable, opacity = 1) {
+    const paint = { type: "SOLID", color, opacity };
+    return variable ? figma.variables.setBoundVariableForPaint(paint, "color", variable) : paint;
+  }
   function styleLine(v) {
     v.fills = [];
-    v.strokes = [{ type: "SOLID", color: NOTE.line }];
-    v.strokeWeight = 1.5;
+    v.strokes = [notePaint(NOTE.line, noteTokens ? noteTokens.fill : null)];
+    v.strokeWeight = NOTE.lineWeight;
     v.strokeCap = "ROUND";
     v.strokeJoin = "ROUND";
-    v.cornerRadius = 8;
+    v.cornerRadius = NOTE.lineRadius;
   }
   function newVector(frame, tag) {
     const v = figma.createVector();
@@ -1413,42 +1485,69 @@
     ownIds.add(v.id);
     return v;
   }
+  var styleSig = () => noteTokens ? "tokens" : "fixed";
+  function styleBox(box, text) {
+    box.layoutMode = "VERTICAL";
+    box.counterAxisSizingMode = "FIXED";
+    box.primaryAxisSizingMode = "AUTO";
+    box.paddingLeft = box.paddingRight = NOTE.padX;
+    box.paddingTop = box.paddingBottom = NOTE.padY;
+    const t = noteTokens;
+    if (t && t.padX) {
+      box.setBoundVariable("paddingLeft", t.padX);
+      box.setBoundVariable("paddingRight", t.padX);
+    }
+    if (t && t.padY) {
+      box.setBoundVariable("paddingTop", t.padY);
+      box.setBoundVariable("paddingBottom", t.padY);
+    }
+    box.cornerRadius = NOTE.radius;
+    box.fills = [notePaint(NOTE.fill, t ? t.fill : null)];
+    box.clipsContent = false;
+    if (text) text.fills = [notePaint(NOTE.text, t ? t.text : null, NOTE.textOpacity)];
+  }
   function newNote(frame, fonts, key) {
     const box = figma.createFrame();
     frame.appendChild(box);
     box.setSharedPluginData(SHARED, KEY_FOR, `note:${key}`);
     box.layoutMode = "VERTICAL";
     box.resize(NOTE.width, 40);
-    box.primaryAxisSizingMode = "AUTO";
-    box.counterAxisSizingMode = "FIXED";
-    box.paddingLeft = box.paddingRight = box.paddingTop = box.paddingBottom = NOTE.padding;
-    box.cornerRadius = NOTE.radius;
-    box.fills = [{ type: "SOLID", color: NOTE.fill }];
-    box.clipsContent = false;
     const text = figma.createText();
     box.appendChild(text);
     text.fontName = fonts.regular;
     text.fontSize = NOTE.size;
     text.lineHeight = { unit: "PIXELS", value: NOTE.lineHeight };
-    text.fills = [{ type: "SOLID", color: NOTE.text }];
+    styleBox(box, text);
     ownIds.add(box.id);
     ownIds.add(text.id);
-    return { box, text, lines: [], arrows: [], sig: "", textSig: "" };
+    return { box, text, lines: [], arrows: [], sig: "", textSig: "", styled: styleSig() };
   }
   function writeNoteText(text, n, fonts) {
     const full = `${NOTE_LEAD}${n.component}.`;
     text.characters = full;
-    text.resize(NOTE.width - 2 * NOTE.padding, Math.max(1, text.height));
+    const box = text.parent && text.parent.type === "FRAME" ? text.parent : null;
+    const measured = box ? box.width - box.paddingLeft - box.paddingRight : NaN;
+    const inside = isFinite(measured) && measured > 0 ? measured : NOTE.width - 2 * NOTE.padX;
+    text.resize(Math.max(1, inside), Math.max(1, text.height));
     text.textAutoResize = "HEIGHT";
     text.setRangeFontName(0, full.length, fonts.regular);
     text.setRangeTextDecoration(0, full.length, "NONE");
     text.setRangeHyperlink(0, full.length, null);
     const start = NOTE_LEAD.length;
     const end = start + n.component.length;
-    if (end > start) {
+    const name = () => {
+      if (end <= start) return;
       text.setRangeFontName(start, end, fonts.bold);
       text.setRangeTextDecoration(start, end, "UNDERLINE");
       if (n.localId) text.setRangeHyperlink(start, end, { type: "NODE", value: n.localId });
+    };
+    name();
+    const style = noteTokens ? noteTokens.style : null;
+    if (style) {
+      text.setTextStyleIdAsync(style.id).then(() => {
+        if (!isGone(text) && text.characters === full) name();
+      }).catch(() => {
+      });
     }
   }
   function setPath(v, pts) {
@@ -1491,6 +1590,16 @@
     let wrote = false;
     const fonts = noteFonts;
     const want = fonts ? liveNotes() : [];
+    if (want.length && noteTokens && modesSetOn !== frame.id) {
+      const set = frame.explicitVariableModes || {};
+      for (const m of noteTokens.modes) {
+        if (set[m.collection.id] !== m.modeId) {
+          frame.setExplicitVariableModeForCollection(m.collection, m.modeId);
+          wrote = true;
+        }
+      }
+      modesSetOn = frame.id;
+    }
     const seen = /* @__PURE__ */ new Set();
     const ins = [];
     const areas = /* @__PURE__ */ new Set();
@@ -1506,6 +1615,13 @@
         noteDrawn.set(note.key, d);
         wrote = true;
       }
+      if (d.styled !== styleSig()) {
+        styleBox(d.box, d.text);
+        for (const v of [...d.lines, ...d.arrows]) styleLine(v);
+        d.styled = styleSig();
+        d.textSig = "";
+        wrote = true;
+      }
       const textSig = `${note.component}|${note.localId}`;
       if (d.textSig !== textSig) {
         writeNoteText(d.text, note, fonts);
@@ -1514,7 +1630,8 @@
         wrote = true;
       }
       seen.add(note.key);
-      const shown = owners.map((o) => rectOfBox(o.absoluteBoundingBox)).sort((p, q) => p.y - q.y || p.x - q.x).slice(0, MAX_ARROWS);
+      const copies = owners.map((o) => rectOfBox(o.absoluteBoundingBox)).sort((p, q) => p.y - q.y || p.x - q.x);
+      const shown = copies.slice(0, MAX_ARROWS);
       while (d.lines.length < shown.length) {
         const i = d.lines.length;
         d.lines.push(newVector(frame, `line:${note.key}:${i}`));
@@ -1529,7 +1646,7 @@
       const area = noteAreaNode(note.owners[0]);
       areas.add(area.id);
       const ab = area.absoluteBoundingBox;
-      ins.push({ id: note.key, targets: shown, area: ab ? rectOfBox(ab) : shown[0], w: d.box.width, h: d.box.height });
+      ins.push({ id: note.key, targets: copies, area: ab ? rectOfBox(ab) : copies[0], w: d.box.width, h: d.box.height });
     }
     for (const o of placeNotes(ins, noteObstacles(areas), NOTE.gap)) {
       const d = noteDrawn.get(o.id);
@@ -2171,7 +2288,11 @@
     pinned = roots.length ? outermost(roots) : null;
     overlayOn = roots.length > 0;
     instanceNotes = overlayOn ? restored : [];
-    if (instanceNotes.length) await loadNoteFonts();
+    if (instanceNotes.length) {
+      await loadNoteFonts();
+      await loadNoteTokens();
+      if (closed || figma.currentPage !== page || epoch !== started) return;
+    }
     cache = null;
     epoch++;
     if (!overlayOn && !held.length) removeOverlay(true);
@@ -2318,8 +2439,10 @@
           const where2 = names.length ? ` Add ${r.insideInstance === 1 ? "it" : "them"} in the main component${names.length > 1 ? "s" : ""}: ${names.join(", ")}.` : "";
           parts.push(`${r.insideInstance} skipped: inside a component instance.${where2}`);
           if (fresh.length) {
+            const addPage = figma.currentPage;
             if (!await loadNoteFonts()) issues.push("The notes could not be drawn: no font could be loaded.");
-            else {
+            else await loadNoteTokens();
+            if (noteFonts && figma.currentPage === addPage) {
               instanceNotes = instanceNotes.concat(fresh);
               const shown = livePinned();
               const shownIds = new Set(shown.map((x) => x.id));

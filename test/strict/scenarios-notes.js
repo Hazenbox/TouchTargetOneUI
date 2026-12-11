@@ -1,6 +1,30 @@
 // Notes beside the screen when Add cannot put a container inside an instance:
 // "Container touch targets can't be applied to an instance. Apply on <Component>."
-const { makeWorld, button, report, summary, health } = require('./lib')
+const lib = require('./lib')
+const { button, report, summary, health } = lib
+
+/** The OneUI Foundations library as the Jio OneUI file has it (keys from the diagnostic). Note tests use it unless they say not to. */
+const ONEUI = {
+  variables: {
+    '093ec62b042dd50ce6f58d33b90ee5a2f629e632': { name: 'colour/surface/surface', collection: 'k-brand' },
+    '40daa2243173c0b739b64bbd2657b891d7932103': { name: 'colour/content/medium', collection: 'k-brand' },
+    '6e80f29db4b01368e0b4c490b5d15e8199f83c11': { name: 'dimensions/spacings/3', collection: 'k-brand' },
+    '5e62011e1d1ee0e658b652004222f3ef68c4ec59': { name: 'dimensions/spacings/2-5', collection: 'k-brand' },
+    'k-app-var': { name: 'Appearance/any', collection: '78bba76028eed9d021e6fba2844aac06108aae9b' },
+    'k-surf-var': { name: 'Surface/any', collection: '367c97792c88ab4f266c9e8ee5d0dfc7bc5b1ba0' },
+    'k-range-var': { name: 'Range/any', collection: 'bf11f46cc58cb243339e1bd1df4e8cad3fbfc0c8' },
+    'k-1200-var': { name: 'Parent/any', collection: '25e11885c839544ec877592b3466f3a3baf67e7c' },
+  },
+  collections: {
+    'k-brand': { name: '15 Brand', modes: ['Jio'] },
+    '78bba76028eed9d021e6fba2844aac06108aae9b': { name: '01 Appearance', modes: ['neutral', 'primary', 'warning', 'negative'] },
+    '367c97792c88ab4f266c9e8ee5d0dfc7bc5b1ba0': { name: '03 Surface', modes: ['default', 'ghost', 'subtle', 'bold'] },
+    'bf11f46cc58cb243339e1bd1df4e8cad3fbfc0c8': { name: '16 Parent range', modes: ['2500-1300', '1200-100'] },
+    '25e11885c839544ec877592b3466f3a3baf67e7c': { name: '18 Parent >1200', modes: ['2500', '2400'] },
+  },
+  styles: { 'a01bfce431c435be9513b6dc40a3143c281a5234': { name: 'body/XS/low', fontName: { family: 'Inter', style: 'Regular' } } },
+}
+const makeWorld = (o = {}) => lib.makeWorld(Object.assign({ library: ONEUI }, o))
 
 const LEAD = "Container touch targets can't be applied to an instance. Apply on "
 const overlay = (W) => W.overlays()[0]
@@ -59,7 +83,7 @@ function world(o = {}) {
     report('the component name is bold, underlined, and links to the main component in this file', bold && under && !!link && link.link.type === 'NODE' && link.link.value === nav.id, ranges)
     const nb = box(notes[0]), sb = box(screen), hb = box(header)
     report('the note sits beside the screen (right side, the header row is on the right), level with the instance, not over the design', nb.x === sb.x + sb.w + 48 && !overlaps(nb, sb) && Math.abs(nb.y + nb.h / 2 - (hb.y + hb.h / 2)) < 0.01, { note: nb, screen: sb })
-    report('the note uses the warning look: light peach background, dark text, 283 wide', notes[0].fills[0].color.r === 1 && Math.round(notes[0].fills[0].color.g * 255) === 0xe5 && nb.w === 283 && Math.round(t.fills[0].color.r * 255) === 0x1c, { fill: notes[0].fills[0].color, w: nb.w })
+    report('the note has the warning look: #FFDEC5 background, #180200 text at 78.5 %, 283 wide, radius 12', Math.round(notes[0].fills[0].color.g * 255) === 0xde && Math.round(notes[0].fills[0].color.b * 255) === 0xc5 && nb.w === 283 && Math.round(t.fills[0].color.r * 255) === 0x18 && Math.abs(t.fills[0].opacity - 0.785) < 0.001 && notes[0]._misc.cornerRadius === 12, { fill: notes[0].fills[0].color, w: nb.w })
     report('a connector and an arrow are drawn with it', vectors(W).length === 2 && vectors(W).every((v) => v.vectorPaths && /^M /.test(v.vectorPaths[0].data)), vectors(W).map((v) => v.vectorPaths))
     report('the panel itself shows nothing for this Add (the note on the canvas says it)', A.shown() === '', A.shown())
     report('no errors', health(W, A, 'note basic'))
@@ -122,7 +146,7 @@ function world(o = {}) {
     await A.send('init'); await A.select([screen]); await A.send('overlay')
     await A.select([row]); await A.send('apply'); await W.run(2000)
     const t = textOf(noteFrames(W)[0])
-    report('JioType installed: the note is set in JioType Var (12 / 16, regular, name in bold)', t._misc.fontName.family === 'JioType Var' && t._misc.fontSize === 12 && t._misc.lineHeight.value === 16 && t._misc.ranges.some((r) => r.font && r.font.family === 'JioType Var' && r.font.style === 'Bold'), t._misc)
+    report('JioType installed: the note is set in JioType Var (12 / 18, regular, name in bold)', t._misc.fontName.family === 'JioType Var' && t._misc.fontSize === 12 && t._misc.lineHeight.value === 18 && t._misc.ranges.some((r) => r.font && r.font.family === 'JioType Var' && r.font.style === 'Bold'), t._misc)
     const { W: W2, A: A2, row: row2, screen: s2 } = world()
     await A2.send('init'); await A2.select([s2]); await A2.send('overlay')
     await A2.select([row2]); await A2.send('apply'); await W2.run(2000)
@@ -178,10 +202,7 @@ function world(o = {}) {
     const A = W.addPlugin('A'); await A.send('init'); await A.select([screen]); await A.send('apply'); await W.run(3000)
     const v = vectors(W)
     const uprights = v.map((x) => x.vectorPaths[0].data.split(/ (?=[ML])/)).filter((d) => d.length === 4).length
-    report('25 copies of ListItem: one note, arrows to the first 6 copies, and the message counts all 25', noteFrames(W).length === 1 && v.length === 12 && /25 skipped: inside a component instance\. Add them in the main component: ListItem\./.test(A.message()) && health(W, A, 'review4'), { notes: noteFrames(W).length, vectors: v.length, msg: A.message(), uprights })
-    // The upright part of each bent connector: the x of its second point, on the page.
-    const bends = v.map((x) => ({ x, pts: x.vectorPaths[0].data.split(/ (?=[ML])/) })).filter((o) => o.pts.length === 4).map((o) => Math.round((o.x.absoluteBoundingBox.x - Math.min(...o.pts.map((p) => Number(p.split(' ')[1])))+ Number(o.pts[1].split(' ')[1])) * 100) / 100)
-    report('...their bends are at different places, so the connectors can be told apart', new Set(bends).size === bends.length, bends)
+    report('25 copies of ListItem: one note with one connector (and its arrow), and the log counts all 25', noteFrames(W).length === 1 && v.length === 2 && /25 skipped: inside a component instance\. Add them in the main component: ListItem\./.test(A.message()) && health(W, A, 'review4'), { notes: noteFrames(W).length, vectors: v.length, msg: A.message(), uprights })
   }
   {
     // Review 7: no font can be loaded: no note, and Add does not switch targets on
@@ -247,6 +268,47 @@ function world(o = {}) {
     W.attach(wrap, button(W, 'Close', { w: 20, h: 20 })); W.attach(inst, wrap); screen.appendChild(inst)
     const A = W.addPlugin('A'); await A.send('init'); await A.select([screen]); await A.send('remove'); await W.run(1000)
     report('Remove where the containers are inside an instance: the panel says to remove them in the main component', /1 container is inside a component instance\. Remove it in the main component\./.test(A.shown()) && health(W, A, 'remove in instance'), A.shown())
+  }
+  {
+    // With the OneUI Foundations library: the note uses its tokens, and the panel says nothing
+    const { W, A, screen, row } = world()
+    await A.send('init'); await A.select([screen]); await A.send('overlay')
+    await A.select([row]); await A.send('apply'); await W.run(3000)
+    const note = noteFrames(W)[0], t = textOf(note), ov = W.overlays()[0]
+    const bound = (paint) => paint && paint.boundVariables && paint.boundVariables.color && paint.boundVariables.color.id
+    report('OneUI tokens: the note\'s fill is colour/surface/surface and its text colour/content/medium', bound(note.fills[0]) === 'VariableID:093ec62b042dd50ce6f58d33b90ee5a2f629e632/1:1' && bound(t.fills[0]) === 'VariableID:40daa2243173c0b739b64bbd2657b891d7932103/1:1', { fill: note.fills[0], text: t.fills[0] })
+    report('...its padding is spacings/3 left and right, spacings/2-5 top and bottom', note._misc.bound && note._misc.bound.paddingLeft === 'VariableID:6e80f29db4b01368e0b4c490b5d15e8199f83c11/1:1' && note._misc.bound.paddingTop === 'VariableID:5e62011e1d1ee0e658b652004222f3ef68c4ec59/1:1' && note._misc.bound.paddingRight && note._misc.bound.paddingBottom, note._misc.bound)
+    const modes = ov.explicitVariableModes
+    const modeName = (key) => { const id = `VariableCollectionId:${key}/1:1`; const m = modes[id]; return m ? ONEUI.collections[key].modes[Number(m.split('/m')[1])] : null }
+    report('...the targets layer carries the modes that make it "warning": Appearance warning, Surface subtle, 2500-1300, 2500', modeName('78bba76028eed9d021e6fba2844aac06108aae9b') === 'warning' && modeName('367c97792c88ab4f266c9e8ee5d0dfc7bc5b1ba0') === 'subtle' && modeName('bf11f46cc58cb243339e1bd1df4e8cad3fbfc0c8') === '2500-1300' && modeName('25e11885c839544ec877592b3466f3a3baf67e7c') === '2500', modes)
+    report('...its text has the body/XS/low style, with the component\'s name still bold, underlined and linked after it', t._misc.textStyleId === 'S:a01bfce431c435be9513b6dc40a3143c281a5234,1:1' && t._misc.ranges.some((r) => r.font && /Bold/.test(r.font.style)) && t._misc.ranges.some((r) => r.decoration === 'UNDERLINE') && t._misc.ranges.some((r) => r.link), t._misc)
+    const v = vectors(W)
+    report('...one connector and one arrow, in the note\'s colour, 3 wide, bends rounded 11', v.length === 2 && v.every((x) => bound(x.strokes[0]) === 'VariableID:093ec62b042dd50ce6f58d33b90ee5a2f629e632/1:1' && x.strokeWeight === 3 && x.cornerRadius === 11), v.map((x) => [x.strokeWeight, x.cornerRadius]))
+    report('...and the panel shows nothing', A.shown() === '' && health(W, A, 'tokens'), A.shown())
+  }
+  {
+    // Without the library: the same look from fixed values, and the panel says so once
+    const W = lib.makeWorld()
+    const comp = new W.N('COMPONENT', 'Bar', { w: 390, h: 56 }); W.attach(W.page2, comp)
+    const screen = new W.N('FRAME', 'Home', { w: 390, h: 844, x: 1000, y: 0 }); W.page.appendChild(screen)
+    const bar = new W.N('INSTANCE', 'Bar', { w: 390, h: 56, x: 0, y: 44, main: comp }); W.attach(bar, button(W, 'Back', { w: 24, h: 24, x: 8, y: 16 })); screen.appendChild(bar)
+    const A = W.addPlugin('A'); await A.send('init'); await A.select([screen]); await A.send('apply'); await W.run(3000)
+    const note = noteFrames(W)[0]
+    report('no OneUI library in the file: the note is drawn with fixed values (#FFDEC5), and the panel says so', !!note && !note.fills[0].boundVariables && Math.round(note.fills[0].color.g * 255) === 0xde && /OneUI Foundations library is not available/.test(A.shown()) && health(W, A, 'no library'), A.shown())
+    await A.send('apply'); await W.run(2000)
+    report('...only once', !/OneUI Foundations library/.test(A.shown()), A.shown())
+  }
+  {
+    // A targets layer left by an older version (any computer, any person) is cleared when the plugin opens
+    const W = makeWorld()
+    const screen = new W.N('FRAME', 'Home', { w: 390, h: 844, x: 1000, y: 0 }); W.page.appendChild(screen)
+    const old = new W.N('FRAME', 'Touch targets (overlay, removed when the plugin closes)', { w: 300, h: 300, x: 1000, y: 0, data: { 'tt-overlay': 'sqwertyuio1' } })
+    old.appendChild(new W.N('RECTANGLE', 'Edit · 44×44 · full', { w: 44, h: 44 }))
+    W.page.appendChild(old)
+    const before = W.page.children.length
+    const A = W.addPlugin('A'); await A.send('init'); await W.run(1000)
+    // Older builds did not tag their drawing, so the layer goes as a whole: nothing of it is left loose on the page.
+    report('an older version\'s targets layer (from another computer) is cleared on opening, with nothing of it left on the page', old.removed && W.page.children.length === before - 1 && !W.page.children.some((n) => / · \d/.test(n.name)) && !A.state().overlayOn && health(W, A, 'legacy any'), { oldRemoved: old.removed, children: W.page.children.map((n) => n.name) })
   }
   summary()
 })().catch((e) => { console.log('ISSUE scenario file crashed -> ' + (e && e.stack || e)); summary() })

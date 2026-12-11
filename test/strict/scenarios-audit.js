@@ -14,12 +14,15 @@ const wrappersIn = (n) => { const out = []; const walk = (x) => { if (x.getPlugi
     report(`saved runs = ${JSON.stringify(stored)}: nothing on the page is deleted`, W.page.children.length === before && !S.screen.removed && !loose.removed && health(W, A, 'storage'), W.page.children.length)
   }
   {
-    // A real leftover (a frame carrying one of our own earlier tags) is cleared; a frame with any other tag is not.
+    // Targets layers drawn by older versions (they carry a run's session tag) are cleared, whoever drew them: the
+    // panel could never pick them up. A frame with any other tag, or none, is never touched.
     const W = makeWorld(); scene(W)
     const mine = new W.N('FRAME', 'old overlay', { data: { 'tt-overlay': 'sabcdefgh1' } }); W.page.appendChild(mine)
     const theirs = new W.N('FRAME', 'someone else', { data: { 'tt-overlay': 'szzzzzzzz9' } }); W.page.appendChild(theirs)
+    const other = new W.N('FRAME', 'not ours', { data: { 'tt-overlay': 'x' } }); W.page.appendChild(other)
+    const untagged = new W.N('FRAME', 'plain'); W.page.appendChild(untagged)
     const A = W.addPlugin('A', { storage: { 'touch-target-sessions-v1': ['sabcdefgh1'] } }); await A.send('init'); await W.run(500)
-    report('a leftover overlay from an earlier run is cleared, a teammate\'s is left alone', mine.removed && !theirs.removed && health(W, A, 'leftover'), [mine.removed, theirs.removed])
+    report('older versions\' targets layers are cleared (this computer\'s and a teammate\'s); other frames are left alone', mine.removed && theirs.removed && !other.removed && !untagged.removed && health(W, A, 'leftover'), [mine.removed, theirs.removed, other.removed, untagged.removed])
   }
 
   // 2. A flipped layer is not wrapped (wrapping would move it), and the message says why.

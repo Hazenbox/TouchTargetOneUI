@@ -1024,16 +1024,20 @@ function removeOverlay(deep = false): void {
 }
 
 /** Removes overlays this person left behind in an earlier run (for example after a crash). */
+/**
+ * Clears targets layers drawn by older versions of the plugin ("…removed when the plugin closes"). They carry a
+ * session tag and none of the state this version keeps, so they cannot be picked up: left there, they would show
+ * targets the panel does not know about. Whoever drew them, on whatever computer. Never anything untagged, never
+ * the overlay this version keeps.
+ */
 function removeLeftoverOverlays(): void {
-  if (!earlierSessions.length) return
   figma.currentPage
     .findChildren((n) => {
-      // Only a frame carrying one of our own well-formed tags. Never anything untagged.
-      // The overlay that stays in the file is never a leftover.
       if (n.type !== 'FRAME' || n.getSharedPluginData(SHARED, KEY_STATE) !== '') return false
       const tag = n.getPluginData(KEY_OVERLAY)
-      return isSessionTag(tag) && earlierSessions.indexOf(tag) >= 0
+      return isSessionTag(tag) && tag !== SESSION
     })
+    // Older builds did not tag their drawing, so everything in such a layer is theirs: it goes as a whole.
     .forEach((n) => n.remove())
 }
 
@@ -1386,7 +1390,7 @@ function adoptChildren(frame: FrameNode): void {
       lines.push(n.lines.get(i) as VectorNode)
       arrows.push(n.arrows.get(i) as VectorNode)
     }
-    noteDrawn.set(key, { box: n.box, text, lines, arrows, sig: '', textSig: '' })
+    noteDrawn.set(key, { box: n.box, text, lines, arrows, sig: '', textSig: '', styled: '' })
     for (const x of [n.box, text, ...lines, ...arrows]) own(x.id)
   })
   for (const x of extra) {
@@ -1423,17 +1427,100 @@ interface NoteDrawn {
   arrows: VectorNode[]
   sig: string
   textSig: string
+  /** The look it was drawn with ('tokens' or 'fixed'; '' when picked up from another session). */
+  styled: string
 }
 let noteDrawn = new Map<string, NoteDrawn>()
-/** Copies one note points at; past this many, the note still names the component and the message gives the count. */
-const MAX_ARROWS = 6
+/** One connector per note, to the copy nearest to it (the note names the component; every copy follows). */
+const MAX_ARROWS = 1
 
 const rgb = (hex: string): RGB => ({ r: parseInt(hex.slice(1, 3), 16) / 255, g: parseInt(hex.slice(3, 5), 16) / 255, b: parseInt(hex.slice(5, 7), 16) / 255 })
 /**
  * The look of the touch target warning in the Jio OneUI file: warning appearance with a subtle
  * fill, Body XS Low (12 / 16, regular), and a light connector ending in an arrow.
  */
-const NOTE = { width: 283, padding: 12, radius: 4, fill: rgb('#FFE5D9'), text: rgb('#1C0500'), line: rgb('#F2B391'), size: 12, lineHeight: 16, gap: 48 }
+const NOTE = { width: 283, padX: 12, padY: 10, radius: 12, fill: rgb('#FFDEC5'), text: rgb('#180200'), textOpacity: 0.7851766347885132, line: rgb('#FFDEC5'), lineWeight: 3, lineRadius: 11, size: 12, lineHeight: 18, gap: 48 }
+
+/**
+ * The OneUI tokens of the touch target warning in the Jio OneUI file (library keys, read with the diagnostic):
+ * the note's fill and connectors, its text colour, its padding and its text style, and the modes that give the
+ * fill its warning look. When a file has the OneUI Foundations library, the note uses these, so it follows the
+ * library; otherwise the same values, fixed.
+ */
+const ONEUI_NOTE = {
+  fill: '093ec62b042dd50ce6f58d33b90ee5a2f629e632', // colour/surface/surface (15 Brand)
+  text: '40daa2243173c0b739b64bbd2657b891d7932103', // colour/content/medium (15 Brand)
+  padX: '6e80f29db4b01368e0b4c490b5d15e8199f83c11', // dimensions/spacings/3 (15 Brand)
+  padY: '5e62011e1d1ee0e658b652004222f3ef68c4ec59', // dimensions/spacings/2-5 (15 Brand)
+  textStyle: 'a01bfce431c435be9513b6dc40a3143c281a5234', // body/XS/low
+  modes: [
+    ['78bba76028eed9d021e6fba2844aac06108aae9b', 'warning'], // 01 Appearance
+    ['367c97792c88ab4f266c9e8ee5d0dfc7bc5b1ba0', 'subtle'], // 03 Surface
+    ['bf11f46cc58cb243339e1bd1df4e8cad3fbfc0c8', '2500-1300'], // 16 Parent range
+    ['25e11885c839544ec877592b3466f3a3baf67e7c', '2500'], // 18 Parent >1200
+  ] as [string, string][],
+}
+
+interface NoteTokens {
+  fill: Variable
+  text: Variable
+  padX: Variable | null
+  padY: Variable | null
+  style: TextStyle | null
+  modes: { collection: VariableCollection; modeId: string }[]
+}
+/** The OneUI tokens, once found in this file; null when they are not available (fixed values are used then). */
+let noteTokens: NoteTokens | null = null
+let noteTokensTried = false
+/** The targets layer the note modes were last set on. */
+let modesSetOn = ''
+
+async function loadNoteTokens(): Promise<void> {
+  if (noteTokensTried) return
+  noteTokensTried = true
+  const variable = async (key: string): Promise<Variable | null> => {
+    try {
+      return await bounded(figma.variables.importVariableByKeyAsync(key), null, 8000)
+    } catch (e) {
+      return null // the library is not enabled in this file, or the variable is gone
+    }
+  }
+  const fill = await variable(ONEUI_NOTE.fill)
+  const text = await variable(ONEUI_NOTE.text)
+  const padX = await variable(ONEUI_NOTE.padX)
+  const padY = await variable(ONEUI_NOTE.padY)
+  let style: TextStyle | null = null
+  try {
+    const st = await bounded(figma.importStyleByKeyAsync(ONEUI_NOTE.textStyle), null, 8000)
+    if (st && st.type === 'TEXT') {
+      await figma.loadFontAsync((st as TextStyle).fontName)
+      style = st as TextStyle
+    }
+  } catch (e) {
+    style = null
+  }
+  // A mode is set through its collection, and a library collection is reached through one of its variables.
+  const modes: NoteTokens['modes'] = []
+  for (const [key, modeName] of ONEUI_NOTE.modes) {
+    try {
+      const list = await bounded(figma.teamLibrary.getVariablesInLibraryCollectionAsync(key), [] as LibraryVariable[], 8000)
+      // Any variable of the collection leads to it: try a few, in case one cannot be imported.
+      let one: Variable | null = null
+      for (const lv of list.slice(0, 3)) {
+        one = await variable(lv.key)
+        if (one) break
+      }
+      const collection = one ? await bounded(figma.variables.getVariableCollectionByIdAsync(one.variableCollectionId), null, 8000) : null
+      const mode = collection ? collection.modes.find((m) => m.name === modeName) : undefined
+      if (collection && mode) modes.push({ collection, modeId: mode.modeId })
+    } catch (e) {
+      // not available in this file
+    }
+  }
+  // The colours only mean "warning" with every one of their modes set: use the tokens only when all came through.
+  noteTokens = fill && text && modes.length === ONEUI_NOTE.modes.length ? { fill, text, padX, padY, style, modes } : null
+  if (!noteTokens) notes.push('The OneUI Foundations library is not available in this file, so the notes use fixed colours.')
+}
 const NOTE_LEAD = "Container touch targets can't be applied to an instance. Apply on "
 
 let noteFonts: { regular: FontName; bold: FontName } | null = null
@@ -1566,13 +1653,20 @@ function liveNotes(): { note: Note; owners: SceneNode[] }[] {
 
 const rectOfBox = (b: { x: number; y: number; width: number; height: number }): Rect => ({ x: b.x, y: b.y, w: b.width, h: b.height })
 
+/** A solid paint, bound to a OneUI colour when the tokens are there. */
+function notePaint(color: RGB, variable: Variable | null, opacity = 1): SolidPaint {
+  const paint: SolidPaint = { type: 'SOLID', color, opacity }
+  return variable ? figma.variables.setBoundVariableForPaint(paint, 'color', variable) : paint
+}
+
+/** The connector, as in the touch target warning: the note's colour, 3 wide, rounded bends. */
 function styleLine(v: VectorNode): void {
   v.fills = []
-  v.strokes = [{ type: 'SOLID', color: NOTE.line }]
-  v.strokeWeight = 1.5
+  v.strokes = [notePaint(NOTE.line, noteTokens ? noteTokens.fill : null)]
+  v.strokeWeight = NOTE.lineWeight
   v.strokeCap = 'ROUND'
   v.strokeJoin = 'ROUND'
-  v.cornerRadius = 8
+  v.cornerRadius = NOTE.lineRadius
 }
 
 function newVector(frame: FrameNode, tag: string): VectorNode {
@@ -1585,27 +1679,46 @@ function newVector(frame: FrameNode, tag: string): VectorNode {
   return v
 }
 
+/** What the note looks like now (OneUI tokens or fixed values): a note drawn with another look is restyled. */
+const styleSig = () => (noteTokens ? 'tokens' : 'fixed')
+
+/** The note's frame and text colours and spacing: OneUI tokens when the file has them, else the same values fixed. */
+function styleBox(box: FrameNode, text: TextNode | null): void {
+  box.layoutMode = 'VERTICAL'
+  box.counterAxisSizingMode = 'FIXED'
+  box.primaryAxisSizingMode = 'AUTO' // the height follows the text
+  box.paddingLeft = box.paddingRight = NOTE.padX
+  box.paddingTop = box.paddingBottom = NOTE.padY
+  const t = noteTokens
+  if (t && t.padX) {
+    box.setBoundVariable('paddingLeft', t.padX)
+    box.setBoundVariable('paddingRight', t.padX)
+  }
+  if (t && t.padY) {
+    box.setBoundVariable('paddingTop', t.padY)
+    box.setBoundVariable('paddingBottom', t.padY)
+  }
+  box.cornerRadius = NOTE.radius
+  box.fills = [notePaint(NOTE.fill, t ? t.fill : null)]
+  box.clipsContent = false
+  if (text) text.fills = [notePaint(NOTE.text, t ? t.text : null, NOTE.textOpacity)]
+}
+
 function newNote(frame: FrameNode, fonts: { regular: FontName; bold: FontName }, key: string): NoteDrawn {
   const box = figma.createFrame()
   frame.appendChild(box)
   box.setSharedPluginData(SHARED, KEY_FOR, `note:${key}`)
   box.layoutMode = 'VERTICAL'
   box.resize(NOTE.width, 40)
-  box.primaryAxisSizingMode = 'AUTO' // the height follows the text
-  box.counterAxisSizingMode = 'FIXED'
-  box.paddingLeft = box.paddingRight = box.paddingTop = box.paddingBottom = NOTE.padding
-  box.cornerRadius = NOTE.radius
-  box.fills = [{ type: 'SOLID', color: NOTE.fill }]
-  box.clipsContent = false
   const text = figma.createText()
   box.appendChild(text)
   text.fontName = fonts.regular
   text.fontSize = NOTE.size
   text.lineHeight = { unit: 'PIXELS', value: NOTE.lineHeight }
-  text.fills = [{ type: 'SOLID', color: NOTE.text }]
+  styleBox(box, text)
   ownIds.add(box.id)
   ownIds.add(text.id)
-  return { box, text, lines: [], arrows: [], sig: '', textSig: '' }
+  return { box, text, lines: [], arrows: [], sig: '', textSig: '', styled: styleSig() }
 }
 
 /** The note's words, with the component's name in bold and underlined, and linked when it is in this file. */
@@ -1614,17 +1727,35 @@ function writeNoteText(text: TextNode, n: Note, fonts: { regular: FontName; bold
   text.characters = full
   // A fixed width, the note's inside width, with the height following the text. ("Fill container" is not
   // relied on: a new text layer can keep its own tiny width, which wraps the text one letter per line.)
-  text.resize(NOTE.width - 2 * NOTE.padding, Math.max(1, text.height))
+  const box = text.parent && text.parent.type === 'FRAME' ? (text.parent as FrameNode) : null
+  const measured = box ? box.width - box.paddingLeft - box.paddingRight : NaN
+  const inside = isFinite(measured) && measured > 0 ? measured : NOTE.width - 2 * NOTE.padX
+  text.resize(Math.max(1, inside), Math.max(1, text.height))
   text.textAutoResize = 'HEIGHT'
   text.setRangeFontName(0, full.length, fonts.regular)
   text.setRangeTextDecoration(0, full.length, 'NONE')
   text.setRangeHyperlink(0, full.length, null)
   const start = NOTE_LEAD.length
   const end = start + n.component.length
-  if (end > start) {
+  const name = () => {
+    if (end <= start) return
     text.setRangeFontName(start, end, fonts.bold)
     text.setRangeTextDecoration(start, end, 'UNDERLINE')
     if (n.localId) text.setRangeHyperlink(start, end, { type: 'NODE', value: n.localId })
+  }
+  name()
+  // The library's text style (body/XS/low), when it is there. Applying it resets the whole text, so the
+  // component's name is made bold, underlined and linked again afterwards.
+  const style = noteTokens ? noteTokens.style : null
+  if (style) {
+    text
+      .setTextStyleIdAsync(style.id)
+      .then(() => {
+        if (!isGone(text) && text.characters === full) name()
+      })
+      .catch(() => {
+        // The note keeps the same values, set directly.
+      })
   }
 }
 
@@ -1678,6 +1809,19 @@ function drawNotes(frame: FrameNode): boolean {
   let wrote = false
   const fonts = noteFonts
   const want = fonts ? liveNotes() : []
+  // The note's colours mean "warning" through these modes, set once on the targets layer that holds the notes.
+  // Set once per targets layer: Figma may report a library collection's mode under another id, and setting it on
+  // every pass would redraw for ever.
+  if (want.length && noteTokens && modesSetOn !== frame.id) {
+    const set = frame.explicitVariableModes || {}
+    for (const m of noteTokens.modes) {
+      if (set[m.collection.id] !== m.modeId) {
+        frame.setExplicitVariableModeForCollection(m.collection, m.modeId)
+        wrote = true
+      }
+    }
+    modesSetOn = frame.id
+  }
   const seen = new Set<string>()
   const ins: NoteIn[] = []
   const areas = new Set<string>()
@@ -1693,6 +1837,14 @@ function drawNotes(frame: FrameNode): boolean {
       noteDrawn.set(note.key, d)
       wrote = true
     }
+    // A note picked up from another session, or drawn before the tokens were found, gets the current look.
+    if (d.styled !== styleSig()) {
+      styleBox(d.box, d.text)
+      for (const v of [...d.lines, ...d.arrows]) styleLine(v)
+      d.styled = styleSig()
+      d.textSig = ''
+      wrote = true
+    }
     const textSig = `${note.component}|${note.localId}`
     if (d.textSig !== textSig) {
       writeNoteText(d.text, note, fonts)
@@ -1701,11 +1853,11 @@ function drawNotes(frame: FrameNode): boolean {
       wrote = true
     }
     seen.add(note.key)
-    const shown = owners
+    // Every copy goes to the placement, which points the one connector at the copy nearest to the note.
+    const copies = owners
       .map((o) => rectOfBox(o.absoluteBoundingBox as { x: number; y: number; width: number; height: number }))
       .sort((p, q) => p.y - q.y || p.x - q.x)
-      .slice(0, MAX_ARROWS)
-    // One connector and one arrow per copy pointed at.
+    const shown = copies.slice(0, MAX_ARROWS)
     while (d.lines.length < shown.length) {
       const i = d.lines.length
       d.lines.push(newVector(frame, `line:${note.key}:${i}`))
@@ -1720,7 +1872,7 @@ function drawNotes(frame: FrameNode): boolean {
     const area = noteAreaNode(note.owners[0])
     areas.add(area.id)
     const ab = area.absoluteBoundingBox
-    ins.push({ id: note.key, targets: shown, area: ab ? rectOfBox(ab) : shown[0], w: d.box.width, h: d.box.height })
+    ins.push({ id: note.key, targets: copies, area: ab ? rectOfBox(ab) : copies[0], w: d.box.width, h: d.box.height })
   }
   for (const o of placeNotes(ins, noteObstacles(areas), NOTE.gap)) {
     const d = noteDrawn.get(o.id) as NoteDrawn
@@ -2574,7 +2726,12 @@ async function adoptFromPage(): Promise<void> {
   pinned = roots.length ? outermost(roots) : null
   overlayOn = roots.length > 0
   instanceNotes = overlayOn ? restored : []
-  if (instanceNotes.length) await loadNoteFonts()
+  if (instanceNotes.length) {
+    await loadNoteFonts()
+    await loadNoteTokens()
+    // Asking for the library takes a while: the page may have changed meanwhile. This reading is out of date then.
+    if (closed || figma.currentPage !== page || epoch !== started) return
+  }
   cache = null
   epoch++
   // An overlay whose frames are all gone shows nothing: it is cleared away (unless Figma could not say).
@@ -2732,8 +2889,11 @@ async function handle(msg: { type: string; [k: string]: unknown }): Promise<void
         const where = names.length ? ` Add ${r.insideInstance === 1 ? 'it' : 'them'} in the main component${names.length > 1 ? 's' : ''}: ${names.join(', ')}.` : ''
         parts.push(`${r.insideInstance} skipped: inside a component instance.${where}`)
         if (fresh.length) {
+          const addPage = figma.currentPage
           if (!(await loadNoteFonts())) issues.push('The notes could not be drawn: no font could be loaded.')
-          else {
+          else await loadNoteTokens()
+          // The page changed while the fonts and the library were looked up: the notes belong to the page left behind.
+          if (noteFonts && figma.currentPage === addPage) {
             instanceNotes = instanceNotes.concat(fresh)
             // The notes are drawn with the targets: show the targets on these frames too, if they are not
             // shown yet (the same test as Show: a frame is shown when it, or a frame around it, is pinned).

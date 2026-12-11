@@ -2,7 +2,7 @@
 // Usage: npm run smoke
 const { spawnSync } = require('child_process')
 const path = require('path')
-const files = ['scenarios-panel.js', 'scenarios-live.js', 'scenarios-races.js', 'scenarios-containers.js', 'scenarios-semantics.js', 'scenarios-misc.js', 'scenarios-audit.js', 'scenarios-variables.js', 'scenarios-screens.js', 'scenarios-notes.js', 'scenarios-picker.js', 'scenarios-persist.js', 'together/pagechange-during-adopt.js', 'together/show-lost-to-inflight-pass.js', 'together/show-lost-to-stale-adopt.js', 'together/hide-lost.js', 'together/odd-ids.js', 'together/design-inside-overlay.js', 'together/undo-redo-hide.js', 'scenarios-scale.js']
+const files = ['scenarios-panel.js', 'scenarios-live.js', 'scenarios-races.js', 'scenarios-containers.js', 'scenarios-semantics.js', 'scenarios-misc.js', 'scenarios-audit.js', 'scenarios-variables.js', 'scenarios-screens.js', 'scenarios-notes.js', 'scenarios-picker.js', 'scenarios-persist.js', 'together/pagechange-during-adopt.js', 'together/show-lost-to-inflight-pass.js', 'together/show-lost-to-stale-adopt.js', 'together/hide-lost.js', 'together/odd-ids.js', 'together/design-inside-overlay.js', 'together/undo-redo-hide.js', 'together/notes-pagechange-during-tokens.js', 'together/notes-legacy-cleared.js', 'together/notes-nearest-copy.js', 'scenarios-scale.js']
 let held = 0, issues = 0
 for (const f of files) {
   const r = spawnSync(process.execPath, [path.join(__dirname, f)], { encoding: 'utf8', timeout: 600000 })

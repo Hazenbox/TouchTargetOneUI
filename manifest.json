@@ -12,5 +12,8 @@
     "allowedDomains": [
       "none"
     ]
-  }
+  },
+  "permissions": [
+    "teamlibrary"
+  ]
 }

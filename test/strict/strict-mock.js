@@ -262,6 +262,23 @@ function makeWorld(opts = {}) {
   }
   const collections = new Map()
   let nextCollection = 1
+  // A team library the file can use (opts.library): { variables: {key: {name, collection}}, collections: {key: {name, modes}}, styles: {key: {name, fontName}} }
+  const library = opts.library || { variables: {}, collections: {}, styles: {} }
+  const imported = new Map()
+  function importVariable(key) {
+    const v = library.variables[key]
+    if (!v) throw new Error(`mock: no library variable with key ${key}`)
+    if (imported.has(key)) return imported.get(key)
+    const ck = v.collection
+    const cid = `VariableCollectionId:${ck}/1:1`
+    if (!collections.has(cid)) {
+      const c = library.collections[ck] || { name: '?', modes: [] }
+      collections.set(cid, { id: cid, name: c.name, remote: true, key: ck, modes: c.modes.map((m, i) => ({ modeId: `${cid}/m${i}`, name: m })), lookups: 0 })
+    }
+    const out = { id: `VariableID:${key}/1:1`, key, name: v.name, variableCollectionId: cid, remote: true }
+    imported.set(key, out)
+    return out
+  }
   /** A variable collection, as a library would bring it into the file. */
   function collection(name, modes, o = {}) {
     const id = o.id || `VariableCollectionId:${nextCollection++}:${nextCollection}`
@@ -357,6 +374,10 @@ function makeWorld(opts = {}) {
     minWidth: (n) => n._minWidth,
     minHeight: (n) => n._minHeight,
     itemSpacing: (n) => n._itemSpacing,
+    paddingLeft: (n) => n._padL,
+    paddingRight: (n) => n._padR,
+    paddingTop: (n) => n._padT,
+    paddingBottom: (n) => n._padB,
     primaryAxisAlignItems: (n) => n._primaryAlign,
     counterAxisAlignItems: (n) => n._counterAlign,
     primaryAxisSizingMode: (n) => ((n._layoutMode === 'VERTICAL' ? n._sizingV : n._sizingH) === 'HUG' ? 'AUTO' : 'FIXED'),
@@ -557,6 +578,10 @@ function makeWorld(opts = {}) {
       walk(n)
       return out
     },
+    // Binding a variable to a node property (padding, radius...), as Figma's setBoundVariable does.
+    setBoundVariable: (n, field, variable) => { if (!variable || typeof variable.id !== 'string') throw new Error('in setBoundVariable: expected a Variable'); n._misc.bound = Object.assign({}, n._misc.bound, { [field]: variable.id }); rec(n, 'PROPERTY_CHANGE', field) },
+    // A text style applies to the whole text: per-range fonts and decorations are reset to the style's.
+    setTextStyleIdAsync: (n, id) => later(() => { if (n._type !== 'TEXT') throw new Error('not text'); if (typeof id !== 'string' || !id) throw new Error('in setTextStyleIdAsync: bad id'); n._misc.textStyleId = id; n._misc.ranges = []; rec(n, 'PROPERTY_CHANGE', 'textStyleId') }),
     getMainComponentAsync: (n) => { stats.mainLookups++; if (n._mainHangs) return new Promise(() => {}); return later(() => { if (n._mainThrows) throw new Error('mock: could not load main component'); return n._main }) },
     on: (n, t, f) => { pageListeners.push({ page: n, plugin: actor.split(':')[1] || 'A', f }) },
     off: (n, t, f) => { const i = pageListeners.findIndex((l) => l.page === n && l.f === f); if (i >= 0) pageListeners.splice(i, 1) },
@@ -635,7 +660,13 @@ function makeWorld(opts = {}) {
       listAvailableFontsAsync: () => later(() => (popts.fonts || [{ family: 'Inter', style: 'Regular' }, { family: 'Inter', style: 'Bold' }]).map((f) => ({ fontName: f }))),
       loadFontAsync: (f) => later(() => { const known = popts.fonts || [{ family: 'Inter', style: 'Regular' }, { family: 'Inter', style: 'Bold' }]; if (!known.some((k) => fontKey(k) === fontKey(f))) throw new Error(`mock: font ${fontKey(f)} not available`); loadedFonts.add(fontKey(f)) }),
       setCurrentPageAsync: (pg) => later(() => { P.currentPage = pg; handlers.currentpagechange.forEach((h) => { try { h() } catch (e) { uncaught.push(e) } }) }),
+      teamLibrary: {
+        getVariablesInLibraryCollectionAsync: (key) => later(() => Object.keys(library.variables).filter((k) => library.variables[k].collection === key).map((k) => ({ key: k, name: library.variables[k].name, resolvedType: 'COLOR' }))),
+      },
+      importStyleByKeyAsync: (key) => later(() => { const st = library.styles[key]; if (!st) throw new Error(`mock: no library style with key ${key}`); return { id: `S:${key},1:1`, key, name: st.name, type: 'TEXT', fontName: st.fontName, remote: true } }),
       variables: {
+        importVariableByKeyAsync: (key) => later(() => importVariable(key)),
+        setBoundVariableForPaint: (paint, field, variable) => { if (!variable || typeof variable.id !== 'string') throw new Error('in setBoundVariableForPaint: expected a Variable'); return Object.assign({}, paint, { boundVariables: { [field]: { type: 'VARIABLE_ALIAS', id: variable.id } } }) },
         getVariableCollectionById: () => { throw new Error('in getVariableCollectionById: Cannot call with documentAccess: dynamic-page. Use figma.variables.getVariableCollectionByIdAsync instead.') },
         getVariableCollectionByIdAsync: (id) => {
           if (typeof id !== 'string') throw new Error('in getVariableCollectionByIdAsync: Expected string')

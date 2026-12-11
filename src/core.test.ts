@@ -455,11 +455,18 @@ test('a note never covers a neighbouring screen: it moves to the other side, the
   assert.ok(two.arrows[0][0].y < 500)
 })
 
-test('one note can point at several copies, each with its own arrow', () => {
+test('a note for several copies has one connector, to the copy nearest to it', () => {
   const screen = { x: 0, y: 0, w: 390, h: 844 }
-  const targets = [0, 1, 2].map((i) => ({ x: 300, y: 100 + i * 60, w: 24, h: 24 }))
-  const [o] = placeNotes([{ id: 'list', targets, area: screen, w: 283, h: 56 }])
-  assert.equal(o.lines.length, 3)
-  assert.equal(o.arrows.length, 3)
-  o.lines.forEach((l, i) => assert.deepEqual(l[l.length - 1], { x: 324, y: 112 + i * 60 }))
+  // Three icon buttons in a row near the right edge: the note goes on the right, the arrow to the rightmost one.
+  const targets = [0, 1, 2].map((i) => ({ x: 250 + i * 44, y: 100, w: 24, h: 24 }))
+  const [o] = placeNotes([{ id: 'row', targets, area: screen, w: 283, h: 56 }])
+  assert.equal(o.side, 'right')
+  assert.equal(o.lines.length, 1)
+  assert.equal(o.arrows.length, 1)
+  assert.deepEqual(o.lines[0][o.lines[0].length - 1], { x: 250 + 88 + 24, y: 112 })
+  // On the left side, the leftmost copy.
+  const left = [0, 1, 2].map((i) => ({ x: 20 + i * 44, y: 100, w: 24, h: 24 }))
+  const [l] = placeNotes([{ id: 'row', targets: left, area: screen, w: 283, h: 56 }])
+  assert.equal(l.side, 'left')
+  assert.deepEqual(l.lines[0][l.lines[0].length - 1], { x: 20, y: 112 })
 })

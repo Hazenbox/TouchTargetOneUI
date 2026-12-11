@@ -411,9 +411,9 @@ export interface NoteOut {
   id: string
   box: Rect
   side: NoteSide
-  /** One connector per instance, from the note's edge to the instance's edge: straight, or with two bends. */
+  /** The connector, from the note's edge to the copy nearest it: straight, or with two bends. (One per note.) */
   lines: Point[][]
-  /** The arrow head at each instance's end (an open chevron). */
+  /** The arrow head at the copy's end (an open chevron). */
   arrows: Point[][]
 }
 
@@ -470,7 +470,11 @@ export function placeNotes(items: readonly NoteIn[], obstacles: readonly Rect[] 
 
     const lines: Point[][] = []
     const arrows: Point[][] = []
-    for (const t of it.targets) {
+    // One connector per note, to the copy nearest to it: the note names the component, every copy follows.
+    const reach = (t: Rect) =>
+      side === 'left' ? t.x : side === 'right' ? -right(t) : side === 'above' ? t.y : -bottom(t)
+    const nearest = it.targets.slice().sort((a, b) => reach(a) - reach(b) || Math.abs(cy(a) - cy(box)) - Math.abs(cy(b) - cy(box)))[0]
+    for (const t of [nearest]) {
       // Each connector in this column bends a little further out, so their upright parts never lie on top of each other.
       const lane = lanes.get(key) || 0
       lanes.set(key, lane + 1)
