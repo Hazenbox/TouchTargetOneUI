@@ -100,7 +100,7 @@ function flowScene(W) {
     const W = makeWorld(); const S = freeScene(W); const A = W.addPlugin('A'); await A.send('init')
     const before = design(S.screen)
     await A.select([S.screen]); await A.send('remove')
-    report('Remove on a frame never wrapped: says 0, changes nothing', /^0 containers removed/.test(A.message()) && diff(before, design(S.screen)).length === 0 && health(W, A, 'remove none'), A.message())
+    report('Remove on a frame never wrapped: says 0, changes nothing', /^0 containers cleared/.test(A.message()) && diff(before, design(S.screen)).length === 0 && health(W, A, 'remove none'), A.message())
     const edits = {
       'a second layer added to the container': (w) => w.appendChild(new W.N('RECTANGLE', 'Extra', { w: 5, h: 5 })),
       'the wrapped layer deleted': (w) => w.children[0].remove(),

@@ -56,7 +56,7 @@ function longestBlock(W) {
     const tAdd = await time(() => A.send('apply', undefined, 8000))
     const added = A.message()
     const tRem = await time(() => A.send('remove', undefined, 8000))
-    report(`  Add then Remove on all of it: ${Math.round(tAdd)} / ${Math.round(tRem)} ms in V8, no errors`, health(W, A, 'big add') && new RegExp(`^${taps - 1} containers added`).test(added) && new RegExp(`^${taps - 1} containers removed`).test(A.message()), [added, A.message()])
+    report(`  Add then Remove on all of it: ${Math.round(tAdd)} / ${Math.round(tRem)} ms in V8, no errors`, health(W, A, 'big add') && new RegExp(`^${taps - 1} containers added`).test(added) && new RegExp(`^${taps - 1} containers cleared`).test(A.message()), [added, A.message()])
     await A.send('overlay', undefined, 3000)
     report('  Hide: clean, at rest', W.overlays().length === 0 && W.timers() === 0)
     const mem = process.memoryUsage().heapUsed / 1e6

@@ -122,7 +122,7 @@ function world(o = {}) {
     W.user(() => toolbar.remove()); await W.run(3000)
     report('an instance is deleted: its note goes, the other stays', noteFrames(W).length === 1 && noteFrames(W)[0].name === 'Touch target note · PrimaryNav', noteFrames(W).map((n) => n.name))
     await A.select([screen]); await A.send('remove'); await W.run(2000)
-    report('Remove on the screen: the notes for it go too', noteFrames(W).length === 0 && /1 container removed/.test(A.message()), { notes: noteFrames(W).length, msg: A.message() })
+    report('Remove on the screen: the notes for it go too', noteFrames(W).length === 0 && /1 container cleared/.test(A.message()), { notes: noteFrames(W).length, msg: A.message() })
     await A.send('apply'); await W.run(2000)
     report('Add again: the note is back', noteFrames(W).length === 1)
     await A.select([]); await A.send('overlay'); await W.run(1000)
@@ -267,7 +267,7 @@ function world(o = {}) {
     const wrap = new W.N('FRAME', 'touch-target', { w: 44, h: 44, x: 10, y: 10, layout: 'HORIZONTAL' }); W.setTT(wrap, 'wrapper', '{"h":"FIXED","v":"FIXED","flow":false,"abs":false,"c":null}')
     W.attach(wrap, button(W, 'Close', { w: 20, h: 20 })); W.attach(inst, wrap); screen.appendChild(inst)
     const A = W.addPlugin('A'); await A.send('init'); await A.select([screen]); await A.send('remove'); await W.run(1000)
-    report('Remove where the containers are inside an instance: the panel says to remove them in the main component', /1 container is inside a component instance\. Remove it in the main component\./.test(A.shown()) && health(W, A, 'remove in instance'), A.shown())
+    report('Remove where the containers are inside an instance: the panel says to remove them in the main component', /1 container is inside a component instance\. Clear it in the main component\./.test(A.shown()) && health(W, A, 'remove in instance'), A.shown())
   }
   {
     // With the OneUI Foundations library: the note uses its tokens, and the panel says nothing

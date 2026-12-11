@@ -317,7 +317,7 @@ async function fresh(o = {}, lib = {}) {
     await A.send('size', { value: 'android' }); await W.run(1000)
     report('Size changed to Android: the container in the slot follows (48)', S.slotted.parent.minHeight === 48, S.slotted.parent.minHeight)
     await A.send('remove'); await W.run(1000)
-    report('Remove: the container in the slot is taken away and the Button is back in the slot where it was', S.slotted.parent === S.start && S.slotted.x === 0 && S.slotted.y === 4 && /1 container removed/.test(A.message()) && health(W, A, 'slot remove'), { parent: S.slotted.parent.name, x: S.slotted.x, y: S.slotted.y, message: A.message() })
+    report('Remove: the container in the slot is taken away and the Button is back in the slot where it was', S.slotted.parent === S.start && S.slotted.x === 0 && S.slotted.y === 4 && /1 container cleared/.test(A.message()) && health(W, A, 'slot remove'), { parent: S.slotted.parent.name, x: S.slotted.x, y: S.slotted.y, message: A.message() })
   }
   {
     // deeper in a slot, with auto layout, and a locked layer inside slotted content
@@ -339,7 +339,7 @@ async function fresh(o = {}, lib = {}) {
     const ta = rect(W, 'A'), tb = rect(W, 'B')
     report('after Add, the two row targets are full size and do not overlap', !!ta && !!tb && ta.width >= 44 && tb.width >= 44 && (ta.x + ta.width <= tb.x + 0.01 || tb.x + tb.width <= ta.x + 0.01) && health(W, A, 'slot flow'), ta && tb && [ta.x, ta.width, tb.x, tb.width])
     await A.send('remove'); await W.run(1500)
-    report('Remove: all three come out, the row is as it was', a.parent === row && b.parent === row && chip.parent === slot && Math.abs(b.x - a.x - 32) < 0.01 && /3 containers removed/.test(A.message()) && health(W, A, 'slot flow remove'), { message: A.message(), ax: a.x, bx: b.x })
+    report('Remove: all three come out, the row is as it was', a.parent === row && b.parent === row && chip.parent === slot && Math.abs(b.x - a.x - 32) < 0.01 && /3 containers cleared/.test(A.message()) && health(W, A, 'slot flow remove'), { message: A.message(), ax: a.x, bx: b.x })
   }
   {
     // a stricter Figma: the slot of an instance that is itself inside an instance stays closed
@@ -394,7 +394,7 @@ async function fresh(o = {}, lib = {}) {
     const merged = JSON.parse(W.root.getSharedPluginData(NS, 'components') || '{}')
     report('a new "This component" choice keeps the earlier ones: both are in the shared copy, the old copy is cleared', merged['k-SelectableSingleTextButton'] === 'no' && merged['k-IconButton'] === 'no' && W.root.getPluginData('tt-components') === '' && !rect(W, 'SelectableSingleTextButton') && !rect(W, 'IconButton'), merged)
     await A.select([S.screen]); await A.send('remove'); await W.run(1500)
-    report('Remove takes away the container an earlier version added, and puts its layer back', wrapped.parent === S.screen && old.removed && /1 container removed/.test(A.message()) && health(W, A, 'legacy'), { parent: wrapped.parent && wrapped.parent.name, message: A.message() })
+    report('Remove takes away the container an earlier version added, and puts its layer back', wrapped.parent === S.screen && old.removed && /1 container cleared/.test(A.message()) && health(W, A, 'legacy'), { parent: wrapped.parent && wrapped.parent.name, message: A.message() })
   }
   {
     // a container already sitting in a closed slot: Remove gives the same answer as Add
@@ -403,7 +403,7 @@ async function fresh(o = {}, lib = {}) {
     W.setTT(wrapper, 'wrapper', '{"h":"FIXED","v":"FIXED","flow":false,"abs":false,"c":null}')
     W.attach(S.start, wrapper); W.attach(wrapper, S.slotted)
     const A = W.addPlugin('A'); await A.send('init'); await A.select([S.screen]); await A.send('remove'); await W.run(1000)
-    report('Remove where Figma keeps a nested slot closed: "inside a component instance", not "could not be removed"', /1 container is inside a component instance/.test(A.shown()) && !/could not be removed/.test(A.message()) && S.slotted.parent === wrapper && health(W, A, 'closed slot remove'), A.message())
+    report('Remove where Figma keeps a nested slot closed: "inside a component instance", not "could not be cleared"', /1 container is inside a component instance/.test(A.shown()) && !/could not be removed/.test(A.message()) && S.slotted.parent === wrapper && health(W, A, 'closed slot remove'), A.message())
   }
   {
     // opening a page moves what an earlier version stored, without the designer touching anything

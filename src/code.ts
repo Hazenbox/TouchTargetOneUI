@@ -3151,14 +3151,14 @@ async function handle(msg: { type: string; [k: string]: unknown }): Promise<void
         figma.commitUndo()
       }
       const removedCount = r.removed + r.notRestored
-      const parts = [`${removedCount} container${removedCount === 1 ? '' : 's'} removed from ${where}.`]
+      const parts = [`${removedCount} container${removedCount === 1 ? '' : 's'} cleared from ${where}.`]
       const issues: string[] = []
       if (r.notRestored) issues.push(`${r.notRestored} layer${r.notRestored === 1 ? '' : 's'} could not get ${r.notRestored === 1 ? 'its' : 'their'} old size setting or position back${r.reason ? ` (${r.reason})` : ''}.`)
       if (r.empty) parts.push(`${r.empty} empty container${r.empty === 1 ? '' : 's'} cleared.`)
       if (r.kept) parts.push(`${r.kept} kept: ${r.kept === 1 ? 'it holds' : 'they hold'} more than one layer now.`)
       // Nothing on the canvas says this one: the designer has to go to the main component, so it is shown.
-      if (r.insideInstance) issues.push(`${r.insideInstance} container${r.insideInstance === 1 ? ' is' : 's are'} inside a component instance. Remove ${r.insideInstance === 1 ? 'it' : 'them'} in the main component.`)
-      if (r.failed) issues.push(`${r.failed} could not be removed${r.reason ? ` (${r.reason})` : ''}.`)
+      if (r.insideInstance) issues.push(`${r.insideInstance} container${r.insideInstance === 1 ? ' is' : 's are'} inside a component instance. Clear ${r.insideInstance === 1 ? 'it' : 'them'} in the main component.`)
+      if (r.failed) issues.push(`${r.failed} could not be cleared${r.reason ? ` (${r.reason})` : ''}.`)
       await refresh(done(parts.join(' '), issues))
       break
     }

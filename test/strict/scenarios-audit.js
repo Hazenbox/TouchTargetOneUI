@@ -174,7 +174,7 @@ const wrappersIn = (n) => { const out = []; const walk = (x) => { if (x.getPlugi
     const shell = new W.N('FRAME', 'touch-target', { w: 44, h: 44, data: { 'tt-wrapper': '{"h":"FIXED","v":"FIXED","flow":false,"abs":false,"c":null}' } })
     W.attach(shell, button(W, 'Inner', { w: 20, h: 20, x: 12, y: 12 })); W.attach(inst, shell); S.screen.appendChild(inst)
     await A.select([inst]); await A.send('remove')
-    report('Remove on a container inside an instance: skipped with the reason', /1 container is inside a component instance\. Remove it in the main component\./.test(A.shown()) && health(W, A, 'instance shell'), A.message())
+    report('Remove on a container inside an instance: skipped with the reason', /1 container is inside a component instance\. Clear it in the main component\./.test(A.shown()) && health(W, A, 'instance shell'), A.message())
   }
 
   // 11. Figma never answers when asked for a component: the plugin waits once, says so, and carries on.
@@ -247,7 +247,7 @@ const wrappersIn = (n) => { const out = []; const walk = (x) => { if (x.getPlugi
     const shell = S.send.parent
     await A.select([shell]); await A.send('overlay'); await W.run(3000)
     await A.select([]); await A.send('remove'); await W.run(4000)
-    report('Remove on the pinned container: the result is kept, and the designer is told its targets were hidden', /^1 container removed from "touch-target"\. That frame is gone, so its targets were hidden\.$/.test(A.message()) && !A.state().overlayOn && health(W, A, 'pinned shell'), A.message())
+    report('Remove on the pinned container: the result is kept, and the designer is told its targets were hidden', /^1 container cleared from "touch-target"\. That frame is gone, so its targets were hidden\.$/.test(A.message()) && !A.state().overlayOn && health(W, A, 'pinned shell'), A.message())
   }
 
   // 15. What sits above the shown frame keeps mattering after it is moved.

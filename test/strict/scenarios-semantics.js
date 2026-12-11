@@ -10,7 +10,7 @@ const abs = (r) => { const b = r.absoluteBoundingBox; return { x: b.x, y: b.y, w
     await A.select([S.toolbar]); await A.send('apply')
     const w = S.edit.parent
     await A.select([w]); await A.send('remove')
-    report('select a container itself and press Remove: removed, with a normal message', !S.edit.parent.tt('wrapper') && A.errors().length === 0 && /1 container removed/.test(A.message()), { containerRemoved: w.removed, panelShows: A.message() })
+    report('select a container itself and press Remove: removed, with a normal message', !S.edit.parent.tt('wrapper') && A.errors().length === 0 && /1 container cleared/.test(A.message()), { containerRemoved: w.removed, panelShows: A.message() })
     await A.select([S.toolbar]); await A.send('remove')
     // with targets pinned to the container and nothing selected
     await A.select([S.toolbar]); await A.send('apply')
