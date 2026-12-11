@@ -311,11 +311,30 @@
 
   // src/code.ts
   var KEY_OVERLAY = "tt-overlay";
+  var OVERLAY_TAG = "shared";
+  var OVERLAY_NAME = "Touch targets (overlay, updated while the plugin is open)";
   var SHARED = "touchtargets";
   var KEY_WRAPPER = { shared: "container", old: "tt-wrapper" };
   var KEY_MARK = { shared: "mark", old: "tt-mark" };
   var KEY_COMPONENTS = { shared: "components", old: "tt-components" };
   var KEY_PLATFORM = { shared: "platform", old: "tt-platform" };
+  var KEY_STATE = "overlay";
+  var KEY_FOR = "for";
+  function isOverlayFrame(node) {
+    try {
+      return node.type === "FRAME" && node.getSharedPluginData(SHARED, KEY_STATE) !== "";
+    } catch (e) {
+      return false;
+    }
+  }
+  function byId(a, b) {
+    const pa = a.id.split(":").map(Number);
+    const pb = b.id.split(":").map(Number);
+    return pa[0] - pb[0] || (pa[1] || 0) - (pb[1] || 0);
+  }
+  function overlaysOnPage() {
+    return figma.currentPage.children.filter((n) => isOverlayFrame(n)).sort(byId);
+  }
   function readData(node, key) {
     const v = node.getSharedPluginData(SHARED, key.shared);
     return v !== "" ? v : node.getPluginData(key.old);
@@ -718,10 +737,10 @@
     return shownFramesOf(sel, live).every((p) => p !== null) ? "hide" : "show";
   }
   function shownFramesOf(sel, live) {
-    const byId = new Map(live.map((n) => [n.id, n]));
+    const byId2 = new Map(live.map((n) => [n.id, n]));
     return sel.slice(0, 500).map((n) => {
       for (let p = n; p; p = p.parent) {
-        const hit = byId.get(p.id);
+        const hit = byId2.get(p.id);
         if (hit) return hit;
       }
       return null;
@@ -729,6 +748,8 @@
   }
   function hideAll() {
     instanceNotes = [];
+    knownState = "";
+    heldIds = [];
     overlayOn = false;
     pinned = null;
     cache = null;
@@ -911,6 +932,22 @@
     if (retiredIds.size > 2e4) retiredIds.clear();
     retiredIds.add(id);
   }
+  function rescueDesign(frame) {
+    try {
+      if (isGone(frame)) return;
+      const page = figma.currentPage;
+      for (const child of frame.children.slice()) {
+        if (child.getSharedPluginData(SHARED, KEY_FOR)) continue;
+        const b = child.absoluteBoundingBox;
+        page.appendChild(child);
+        if (b && "x" in child) {
+          child.x = b.x;
+          child.y = b.y;
+        }
+      }
+    } catch (e) {
+    }
+  }
   function removeOverlay(deep = false) {
     drawn.forEach((d) => {
       try {
@@ -919,6 +956,7 @@
       }
     });
     if (overlayRef && !isGone(overlayRef)) {
+      rescueDesign(overlayRef);
       overlayRef.remove();
       lastOwnWrite = Date.now();
     }
@@ -934,11 +972,15 @@
     overlayRef = null;
     drawn = /* @__PURE__ */ new Map();
     noteDrawn = /* @__PURE__ */ new Map();
-    figma.currentPage.findChildren((n) => n.getPluginData(KEY_OVERLAY) === SESSION).forEach((n) => n.remove());
+    figma.currentPage.findChildren((n) => n.getPluginData(KEY_OVERLAY) === SESSION || isOverlayFrame(n)).forEach((n) => {
+      rescueDesign(n);
+      n.remove();
+    });
     if (deep) {
+      clearStrayParts();
       try {
         figma.currentPage.findAllWithCriteria({ types: ["FRAME"], pluginData: { keys: [KEY_OVERLAY] } }).forEach((n) => {
-          if (!isGone(n) && n.getPluginData(KEY_OVERLAY) === SESSION) n.remove();
+          if (!isGone(n) && (n.getPluginData(KEY_OVERLAY) === SESSION || isOverlayFrame(n))) n.remove();
         });
       } catch (e) {
       }
@@ -947,14 +989,15 @@
   function removeLeftoverOverlays() {
     if (!earlierSessions.length) return;
     figma.currentPage.findChildren((n) => {
-      if (n.type !== "FRAME") return false;
+      if (n.type !== "FRAME" || n.getSharedPluginData(SHARED, KEY_STATE) !== "") return false;
       const tag = n.getPluginData(KEY_OVERLAY);
       return isSessionTag(tag) && earlierSessions.indexOf(tag) >= 0;
     }).forEach((n) => n.remove());
   }
-  function newTarget(frame) {
+  function newTarget(frame, forId) {
     const rect = figma.createRectangle();
     frame.appendChild(rect);
+    rect.setSharedPluginData(SHARED, KEY_FOR, `target:${forId}`);
     rect.cornerRadius = 4;
     rect.strokeWeight = 1;
     rect.strokeAlign = "INSIDE";
@@ -970,21 +1013,37 @@
     });
     const noteBoxes = [];
     for (const n of liveNotes()) for (const o of n.owners) noteBoxes.push(o.absoluteBoundingBox);
-    if (!shown.length && !noteBoxes.length) {
+    const liveRoots = livePinned();
+    if (!shown.length && !noteBoxes.length && !liveRoots.length) {
       removeOverlay();
       return;
     }
     let wrote = false;
+    if (overlayRef && isGone(overlayRef)) {
+      pending.reload = true;
+      scheduleLive();
+      return;
+    }
+    if (!overlayRef || isGone(overlayRef)) {
+      const existing = overlaysOnPage()[0];
+      if (existing) adoptFrame(existing);
+    } else if (careful) {
+      const first = overlaysOnPage()[0];
+      if (first && first !== overlayRef) adoptFrame(first);
+    }
     if (!overlayRef || overlayRef.removed) {
       removeOverlay();
-      const boxes = shown.map((x) => x.o.effective).concat(noteBoxes.map((b) => ({ x: b.x, y: b.y, w: b.width, h: b.height })));
+      const rootBoxes = liveRoots.map((r) => r.absoluteBoundingBox).filter((b) => !!b);
+      const boxes = shown.map((x) => x.o.effective).concat(noteBoxes.map((b) => ({ x: b.x, y: b.y, w: b.width, h: b.height }))).concat(shown.length || noteBoxes.length ? [] : rootBoxes.map((b) => ({ x: b.x, y: b.y, w: 1, h: 1 })));
       const minX = Math.min(...boxes.map((b) => b.x));
       const minY = Math.min(...boxes.map((b) => b.y));
       const maxX = Math.max(...boxes.map((b) => b.x + b.w));
       const maxY = Math.max(...boxes.map((b) => b.y + b.h));
       const frame2 = figma.createFrame();
-      frame2.name = "Touch targets (overlay, removed when the plugin closes)";
-      frame2.setPluginData(KEY_OVERLAY, SESSION);
+      frame2.name = OVERLAY_NAME;
+      frame2.setPluginData(KEY_OVERLAY, OVERLAY_TAG);
+      knownState = stateJson();
+      frame2.setSharedPluginData(SHARED, KEY_STATE, knownState);
       frame2.fills = [];
       frame2.clipsContent = false;
       figma.currentPage.appendChild(frame2);
@@ -999,6 +1058,7 @@
       wrote = true;
     }
     const frame = overlayRef;
+    if (careful) adoptChildren(frame);
     if (careful && frame.parent !== figma.currentPage) {
       figma.currentPage.appendChild(frame);
       frame.x = overlayOrigin.x;
@@ -1030,7 +1090,7 @@
         }
       }
       if (!d) {
-        d = newTarget(frame);
+        d = newTarget(frame, o.id);
         drawn.set(o.id, d);
       }
       const label = `${name} \xB7 ${fmt(e.w)}\xD7${fmt(e.h)} \xB7 ${STATUS_WORD[o.status]}`;
@@ -1059,7 +1119,7 @@
       } catch (err) {
         if (!isGone(d.rect)) throw err;
         retire(d.rect.id);
-        d = newTarget(frame);
+        d = newTarget(frame, o.id);
         drawn.set(o.id, d);
         paint(d);
       }
@@ -1086,12 +1146,14 @@
       noteDrawn.forEach((d) => noteParts(d).forEach((n) => tracked.add(n.id)));
       for (const child of frame.children.slice()) {
         if (tracked.has(child.id)) continue;
+        if (!child.getSharedPluginData(SHARED, KEY_FOR)) continue;
         const id = child.id;
         child.remove();
         retire(id);
         wrote = true;
       }
-      figma.currentPage.findChildren((n) => n !== frame && n.getPluginData(KEY_OVERLAY) === SESSION).forEach((n) => {
+      figma.currentPage.findChildren((n) => n !== frame && (n.getPluginData(KEY_OVERLAY) === SESSION || isOverlayFrame(n))).forEach((n) => {
+        rescueDesign(n);
         n.remove();
         wrote = true;
       });
@@ -1103,7 +1165,124 @@
         wrote = true;
       }
     }
+    if (saveState(frame)) wrote = true;
     if (wrote) lastOwnWrite = Date.now();
+  }
+  var knownState = "";
+  var heldIds = [];
+  function stateJson() {
+    const ids = livePinned().map((n) => n.id);
+    for (const id of heldIds) if (ids.indexOf(id) < 0) ids.push(id);
+    const state = {
+      v: 1,
+      pinned: ids,
+      notes: instanceNotes.map((n) => ({ key: n.key, owners: n.owners.filter((o) => !isGone(o)).map((o) => o.id), component: n.component, localId: n.localId })).filter((n) => n.owners.length > 0)
+    };
+    return JSON.stringify(state);
+  }
+  function saveState(frame) {
+    const json = stateJson();
+    const now = frame.getSharedPluginData(SHARED, KEY_STATE);
+    if (now === json) {
+      knownState = json;
+      return false;
+    }
+    if (knownState && now && now !== knownState) {
+      pending.reload = true;
+      scheduleLive();
+      return false;
+    }
+    frame.setSharedPluginData(SHARED, KEY_STATE, json);
+    knownState = json;
+    return true;
+  }
+  function readState(frame) {
+    const empty = { v: 1, pinned: [], notes: [] };
+    try {
+      const raw = JSON.parse(frame.getSharedPluginData(SHARED, KEY_STATE));
+      if (!raw || typeof raw !== "object") return empty;
+      const pinnedIds = Array.isArray(raw.pinned) ? raw.pinned.filter((x) => typeof x === "string") : [];
+      const notes2 = Array.isArray(raw.notes) ? raw.notes.filter((n) => n && typeof n.key === "string" && Array.isArray(n.owners) && typeof n.component === "string").map((n) => ({ key: n.key, owners: n.owners.filter((x) => typeof x === "string"), component: n.component, localId: typeof n.localId === "string" ? n.localId : "" })) : [];
+      return { v: 1, pinned: pinnedIds, notes: notes2 };
+    } catch (e) {
+      return empty;
+    }
+  }
+  function adoptFrame(frame) {
+    if (overlayRef === frame && !isGone(frame)) return;
+    overlayRef = frame;
+    overlayOrigin = { x: frame.x, y: frame.y };
+    drawn = /* @__PURE__ */ new Map();
+    noteDrawn = /* @__PURE__ */ new Map();
+    own(frame.id);
+    if (!frame.locked) frame.locked = true;
+  }
+  function own(id) {
+    retiredIds.delete(id);
+    ownIds.add(id);
+  }
+  function adoptChildren(frame) {
+    const kids = frame.children.slice().sort(byId);
+    const notes2 = /* @__PURE__ */ new Map();
+    const part = (key) => {
+      let n = notes2.get(key);
+      if (!n) notes2.set(key, n = { lines: /* @__PURE__ */ new Map(), arrows: /* @__PURE__ */ new Map() });
+      return n;
+    };
+    const extra = [];
+    for (const child of kids) {
+      let tag = "";
+      try {
+        tag = child.getSharedPluginData(SHARED, KEY_FOR);
+      } catch (e) {
+        continue;
+      }
+      if (tag.indexOf("target:") === 0 && child.type === "RECTANGLE") {
+        const id = tag.slice(7);
+        const d = drawn.get(id);
+        if (d && !isGone(d.rect) && d.rect !== child) {
+          if (byId(child, d.rect) < 0) {
+            extra.push(d.rect);
+            drawn.set(id, { rect: child, sig: "", status: "", label: "" });
+            own(child.id);
+          } else extra.push(child);
+        } else if (!d || isGone(d.rect)) {
+          drawn.set(id, { rect: child, sig: "", status: "", label: "" });
+          own(child.id);
+        }
+      } else if (tag.indexOf("note:") === 0 && child.type === "FRAME") {
+        const n = part(tag.slice(5));
+        if (n.box) extra.push(child);
+        else n.box = child;
+      } else if ((tag.indexOf("line:") === 0 || tag.indexOf("arrow:") === 0) && child.type === "VECTOR") {
+        const rest = tag.slice(tag.indexOf(":") + 1);
+        const at = rest.lastIndexOf(":");
+        const key = rest.slice(0, at);
+        const i = Number(rest.slice(at + 1));
+        const list = tag.indexOf("line:") === 0 ? part(key).lines : part(key).arrows;
+        if (list.has(i)) extra.push(child);
+        else list.set(i, child);
+      }
+    }
+    notes2.forEach((n, key) => {
+      const known = noteDrawn.get(key);
+      const text = n.box && n.box.children[0] && n.box.children[0].type === "TEXT" ? n.box.children[0] : null;
+      if (known || !n.box || !text) return;
+      const lines = [];
+      const arrows = [];
+      for (let i = 0; n.lines.has(i) && n.arrows.has(i); i++) {
+        lines.push(n.lines.get(i));
+        arrows.push(n.arrows.get(i));
+      }
+      noteDrawn.set(key, { box: n.box, text, lines, arrows, sig: "", textSig: "" });
+      for (const x of [n.box, text, ...lines, ...arrows]) own(x.id);
+    });
+    for (const x of extra) {
+      try {
+        x.remove();
+      } catch (e) {
+      }
+    }
   }
   var instanceNotes = [];
   var noteDrawn = /* @__PURE__ */ new Map();
@@ -1226,16 +1405,18 @@
     v.strokeJoin = "ROUND";
     v.cornerRadius = 8;
   }
-  function newVector(frame) {
+  function newVector(frame, tag) {
     const v = figma.createVector();
+    v.setSharedPluginData(SHARED, KEY_FOR, tag);
     frame.insertChild(0, v);
     styleLine(v);
     ownIds.add(v.id);
     return v;
   }
-  function newNote(frame, fonts) {
+  function newNote(frame, fonts, key) {
     const box = figma.createFrame();
     frame.appendChild(box);
+    box.setSharedPluginData(SHARED, KEY_FOR, `note:${key}`);
     box.layoutMode = "VERTICAL";
     box.resize(NOTE.width, 40);
     box.primaryAxisSizingMode = "AUTO";
@@ -1321,7 +1502,7 @@
         d = void 0;
       }
       if (!d) {
-        d = newNote(frame, fonts);
+        d = newNote(frame, fonts, note.key);
         noteDrawn.set(note.key, d);
         wrote = true;
       }
@@ -1335,8 +1516,9 @@
       seen.add(note.key);
       const shown = owners.map((o) => rectOfBox(o.absoluteBoundingBox)).sort((p, q) => p.y - q.y || p.x - q.x).slice(0, MAX_ARROWS);
       while (d.lines.length < shown.length) {
-        d.lines.push(newVector(frame));
-        d.arrows.push(newVector(frame));
+        const i = d.lines.length;
+        d.lines.push(newVector(frame, `line:${note.key}:${i}`));
+        d.arrows.push(newVector(frame, `arrow:${note.key}:${i}`));
         wrote = true;
       }
       while (d.lines.length > shown.length) {
@@ -1727,8 +1909,8 @@
       const forCopies = c && c.keys.length ? componentMarks[c.keys[0]] : void 0;
       if (forCopies) return forCopies;
     }
-    const own = readData(node, KEY_MARK);
-    if (own === "yes" || own === "no") return own;
+    const own2 = readData(node, KEY_MARK);
+    if (own2 === "yes" || own2 === "no") return own2;
     if (!isMain(node) && c && c.remote) {
       for (const k of c.keys) if (componentMarks[k]) return componentMarks[k];
     }
@@ -1774,8 +1956,8 @@
       const sample = first.type === "COMPONENT_SET" ? first.children.filter((n) => n.type === "COMPONENT")[0] || first : first;
       const ignore = [];
       if (isMain(first)) {
-        const own = await componentOf(first);
-        if (own) ignore.push(own.keys[0]);
+        const own2 = await componentOf(first);
+        if (own2) ignore.push(own2.keys[0]);
         if (sample !== first) {
           const v = await componentOf(sample);
           if (v) ignore.push(v.keys[0]);
@@ -1894,6 +2076,106 @@
     if (late) figma.ui.postMessage({ type: "tt:note", message: late });
     return s;
   }
+  function clearStrayParts() {
+    let tagged = [];
+    try {
+      tagged = figma.currentPage.findAllWithCriteria({ sharedPluginData: { namespace: SHARED, keys: [KEY_FOR] } });
+    } catch (e) {
+      return;
+    }
+    const frame = overlayRef && !isGone(overlayRef) ? overlayRef : null;
+    for (const n of tagged) {
+      try {
+        if (isGone(n) || frame && (n.parent === frame || n.parent && n.parent.parent === frame)) continue;
+        let inCopy = false;
+        for (let p = n.parent; p && p.type !== "PAGE"; p = p.parent) if (p !== frame && isOverlayFrame(p)) inCopy = true;
+        if (inCopy) continue;
+        if (n.parent && n.parent.type === "FRAME" && n.parent.getSharedPluginData(SHARED, KEY_FOR).indexOf("note:") === 0) continue;
+        if (!ownIds.has(n.id) && !retiredIds.has(n.id)) continue;
+        const id = n.id;
+        n.remove();
+        retire(id);
+      } catch (e) {
+      }
+    }
+  }
+  async function adoptFromPage() {
+    const page = figma.currentPage;
+    const started = epoch;
+    const frames = overlaysOnPage();
+    const readAs = frames.map((f) => `${f.id}=${f.getSharedPluginData(SHARED, KEY_STATE)}`).join("|");
+    if (!frames.length) {
+      if (overlayOn || pinned || instanceNotes.length) {
+        overlayOn = false;
+        pinned = null;
+        instanceNotes = [];
+        cache = null;
+        epoch++;
+        overlayRef = null;
+        drawn = /* @__PURE__ */ new Map();
+        noteDrawn = /* @__PURE__ */ new Map();
+      }
+      return;
+    }
+    const ids = [];
+    const saved = /* @__PURE__ */ new Map();
+    for (const f of frames) {
+      const st = readState(f);
+      for (const id of st.pinned) if (ids.indexOf(id) < 0) ids.push(id);
+      for (const n of st.notes) if (!saved.has(n.key)) saved.set(n.key, n);
+    }
+    const held = [];
+    const noAnswer = { none: true };
+    const resolve = async (id) => {
+      try {
+        const n = await bounded(figma.getNodeByIdAsync(id), noAnswer, 8e3, slowNote);
+        if (n === noAnswer) {
+          held.push(id);
+          return null;
+        }
+        const node = n;
+        if (!node || isGone(node) || node.type === "PAGE" || node.type === "DOCUMENT" || !isOnCurrentPage(node)) return null;
+        if (isOverlayLayer(node)) return null;
+        return node;
+      } catch (e) {
+        return null;
+      }
+    };
+    const roots = [];
+    for (const id of ids) {
+      const n = await resolve(id);
+      if (n) roots.push(n);
+    }
+    const restored = [];
+    for (const n of Array.from(saved.values())) {
+      const owners = [];
+      for (const id of n.owners) {
+        const o = await resolve(id);
+        if (o) owners.push(o);
+      }
+      if (owners.length) restored.push({ key: n.key, owners, component: n.component, localId: n.localId });
+    }
+    if (closed || figma.currentPage !== page || epoch !== started) return;
+    const nowFrames = overlaysOnPage();
+    if (nowFrames.map((f) => `${f.id}=${f.getSharedPluginData(SHARED, KEY_STATE)}`).join("|") !== readAs) {
+      pending.reload = true;
+      scheduleLive();
+      return;
+    }
+    const first = nowFrames[0];
+    if (!first) return;
+    knownState = first.getSharedPluginData(SHARED, KEY_STATE);
+    heldIds = held;
+    adoptFrame(first);
+    clearStrayParts();
+    pinned = roots.length ? outermost(roots) : null;
+    overlayOn = roots.length > 0;
+    instanceNotes = overlayOn ? restored : [];
+    if (instanceNotes.length) await loadNoteFonts();
+    cache = null;
+    epoch++;
+    if (!overlayOn && !held.length) removeOverlay(true);
+  }
   async function handle(msg) {
     switch (msg.type) {
       case "tt:init": {
@@ -1907,7 +2189,13 @@
         removeLeftoverOverlays();
         moveOldChoices();
         watchSelection();
+        await adoptFromPage();
         await refresh("");
+        break;
+      }
+      case "tt:adopt": {
+        await adoptFromPage();
+        await refresh(void 0, "full", true);
         break;
       }
       case "tt:size": {
@@ -2199,7 +2487,7 @@
   var OWN_ECHO_WINDOW = 800;
   var SETTLE_DELAY = 1500;
   var SETTLE_MAX_WAIT = 4e3;
-  var freshPending = () => ({ any: false, full: false, reparent: false, careful: false, created: false, echo: false, settle: false });
+  var freshPending = () => ({ any: false, full: false, reparent: false, careful: false, created: false, echo: false, settle: false, reload: false });
   var pending = freshPending();
   var liveTimer;
   var liveRunning = false;
@@ -2214,16 +2502,11 @@
     if (liveRunning) return;
     const p = pending;
     pending = freshPending();
-    if (!overlayOn) {
-      if (p.careful || p.created) {
-        try {
-          removeOverlay();
-        } catch (e) {
-          report(e);
-        }
-      }
+    if (p.reload || !overlayOn && (p.careful || p.created)) {
+      enqueue({ type: "tt:adopt" });
       return;
     }
+    if (!overlayOn) return;
     if (!p.any) {
       if (p.echo) armSettle(false);
       return;
@@ -2240,7 +2523,7 @@
     } else if (!wasSettle && overlayOn) {
       armSettle(true);
     }
-    if (pending.any || pending.echo || pending.created) scheduleLive();
+    if (pending.any || pending.echo || pending.created || pending.reload) scheduleLive();
   }
   function armSettle(full) {
     if (full) settleFull = true;
@@ -2273,7 +2556,7 @@
       pending.any = true;
       pending.full = true;
     }
-    if (pending.any || pending.echo || pending.created) scheduleLive();
+    if (pending.any || pending.echo || pending.created || pending.reload) scheduleLive();
     if (overlayOn && event.nodeChanges.some((c) => c.type !== "PROPERTY_CHANGE" || c.properties.indexOf("parent") >= 0)) scheduleLabelCheck();
   }
   var lastLabel = "";
@@ -2306,11 +2589,19 @@
     const longAfterDrawing = Date.now() - lastOwnWrite > OWN_ECHO_WINDOW;
     for (const c of event.nodeChanges) {
       if (c.type === "CREATE") pending.created = true;
+      if (c.origin === "REMOTE" && overlayRef && c.id === overlayRef.id && (c.type === "DELETE" || c.type === "PROPERTY_CHANGE" && c.properties.indexOf("pluginData") >= 0)) {
+        pending.reload = true;
+        continue;
+      }
       if (retiredIds.has(c.id)) {
         if (c.type !== "DELETE") {
           pending.any = true;
           pending.careful = true;
         }
+        continue;
+      }
+      if (overlayRef && c.id === overlayRef.id && c.type === "DELETE") {
+        pending.reload = true;
         continue;
       }
       if (ownIds.has(c.id)) {
@@ -2328,6 +2619,28 @@
         if (node.type === "COMPONENT" || node.type === "COMPONENT_SET") mainModeById.clear();
       } catch (e) {
         mainModeById.clear();
+      }
+      {
+        let overlayFrame = false;
+        try {
+          overlayFrame = !node.removed && isOverlayFrame(node);
+        } catch (e) {
+          overlayFrame = false;
+        }
+        try {
+          if (overlayFrame && (!node.parent || node.parent.type !== "PAGE")) overlayFrame = false;
+        } catch (e) {
+          overlayFrame = false;
+        }
+        const ours = !!overlayRef && c.id === overlayRef.id;
+        if ((ours || overlayFrame) && c.origin === "REMOTE" && (c.type !== "PROPERTY_CHANGE" || c.properties.indexOf("pluginData") >= 0)) {
+          pending.reload = true;
+          continue;
+        }
+        if (overlayFrame && c.type === "CREATE" && !ownIds.has(c.id)) {
+          pending.reload = true;
+          continue;
+        }
       }
       if (c.origin === "REMOTE" && !node.removed) {
         try {
@@ -2398,11 +2711,11 @@
     pinned = null;
     cache = null;
     epoch++;
-    try {
-      removeOverlay(true);
-    } catch (e) {
-      report(e);
-    }
+    knownState = "";
+    heldIds = [];
+    overlayRef = null;
+    drawn = /* @__PURE__ */ new Map();
+    noteDrawn = /* @__PURE__ */ new Map();
     try {
       removeLeftoverOverlays();
     } catch (e) {
@@ -2419,15 +2732,10 @@
     } catch (e) {
       report(e);
     }
-    enqueue({ type: "tt:selection" });
+    enqueue({ type: "tt:adopt" });
   });
   figma.on("close", () => {
     closed = true;
-    overlayOn = false;
     epoch++;
-    try {
-      removeOverlay(true);
-    } catch (e) {
-    }
   });
 })();

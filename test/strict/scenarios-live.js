@@ -30,13 +30,16 @@ async function freshDrawing(W, A, roots) {
       W.user(() => { S.edit.x = 50 }); await W.run(75) // pass has started and is awaiting Figma
     }
     await A.switchPage(W.page2, 3000)
-    report(`page switch during ${what}: no overlay left on either page, panel says Show`, W.overlays(W.page).length === 0 && W.overlays(W.page2).length === 0 && !A.state().overlayOn && health(W, A, 'page switch'),
+    // Targets stay on the page left behind (they are part of the file); nothing is drawn on the new page.
+    report(`page switch during ${what}: nothing on the new page, panel says Show there, at most one overlay left on the first page`, W.overlays(W.page).length <= 1 && W.overlays(W.page2).length === 0 && !A.state().overlayOn && health(W, A, 'page switch'),
       { page1: W.overlays(W.page).length, page2: W.overlays(W.page2).length, panelOn: A.state().overlayOn })
     await W.run(8000)
-    report(`page switch during ${what}: still clean 8 s later`, W.overlays(W.page).length === 0 && W.overlays(W.page2).length === 0, { page1: W.overlays(W.page).length, page2: W.overlays(W.page2).length })
-    await A.switchPage(W.page, 500)
-    await A.select([S.screen]); await A.send('overlay', undefined, 500)
-    report(`page switch during ${what}: Show works again after coming back`, A.state().overlayOn && W.rectsOf().length === 6 && W.overlays().length === 1 && health(W, A, 'back'), [A.state().overlayOn, W.rectsOf().length, W.overlays().length])
+    report(`page switch during ${what}: still the same 8 s later`, W.overlays(W.page).length <= 1 && W.overlays(W.page2).length === 0, { page1: W.overlays(W.page).length, page2: W.overlays(W.page2).length })
+    await A.switchPage(W.page, 3000)
+    // Back on the first page: what was shown there is picked up again; if the Show had not got as far as drawing, it can be pressed again.
+    if (!A.state().overlayOn) { await A.select([S.screen]); await A.send('overlay', undefined, 500) }
+    await W.run(2000)
+    report(`page switch during ${what}: back on the first page, its targets are shown and up to date`, A.state().overlayOn && W.rectsOf().length === 6 && W.overlays().length === 1 && health(W, A, 'back'), [A.state().overlayOn, W.rectsOf().length, W.overlays().length])
   }
   // ---- Hide / close during a running scan
   {
@@ -126,10 +129,11 @@ async function freshDrawing(W, A, roots) {
     const ov = W.overlays()[0], idx = W.page.children.indexOf(ov)
     // undo long after drawing: the whole overlay vanishes
     W.user(() => ov.remove()); await W.run(4000)
-    report('undo deletes the whole overlay: redrawn', JSON.stringify(snapshot(W)) === JSON.stringify(full) && W.overlays().length === 1 && health(W, A, 'undo overlay'), snapshot(W).length)
-    // redo brings the old one back beside the new one
+    // Removing the whole targets layer (by hand, undo of Show, redo of Hide) is a Hide: the panel follows.
+    report('the whole overlay removed (undo of Show): that is a Hide, and the panel says Show', W.overlays().length === 0 && !A.state().overlayOn && health(W, A, 'undo overlay'), { overlays: W.overlays().length, on: A.state().overlayOn })
+    // redo brings it back: shown again, as it was
     W.user(() => W.resurrect(ov, W.page, idx)); await W.run(4000)
-    report('redo brings the old overlay back: only one remains', W.overlays().length === 1 && JSON.stringify(snapshot(W)) === JSON.stringify(full) && health(W, A, 'redo overlay'), W.overlays().length)
+    report('redo brings the overlay back: shown again, one overlay, as before', W.overlays().length === 1 && A.state().overlayOn && JSON.stringify(snapshot(W)) === JSON.stringify(full) && health(W, A, 'redo overlay'), W.overlays().length)
     // one target deleted, one moved, one resized, one renamed, all within the echo window of a redraw
     W.user(() => { S.edit.x = 90 }); await W.run(70)
     const rs = W.rectsOf()
@@ -141,7 +145,7 @@ async function freshDrawing(W, A, roots) {
     const ov2 = W.overlays()[0], idx2 = W.page.children.indexOf(ov2)
     await A.send('overlay'); await W.run(2000)
     W.user(() => W.resurrect(ov2, W.page, idx2)); await W.run(4000)
-    report('undo after Hide brings targets back: cleared again', W.overlays().length === 0 && !A.state().overlayOn && health(W, A, 'undo hide'), W.overlays().length)
+    report('undo after Hide brings the targets back, and the panel says Hide again', W.overlays().length === 1 && A.state().overlayOn && W.rectsOf().length === 6 && health(W, A, 'undo hide'), { overlays: W.overlays().length, on: A.state().overlayOn })
   }
   // ---- a target is deleted (undo) while a light pass is already under way
   {
@@ -183,30 +187,28 @@ async function freshDrawing(W, A, roots) {
     await W.run(120000)
     report(`two idle minutes after an edit${o.float32 ? ' (positions stored as 32-bit floats, far from the origin)' : ''}: no more scans, no more writes`, scans() === 0 && W.stats.events === ev && W.timers() === 0, { scans: scans(), newEvents: W.stats.events - ev, timers: W.timers() })
   }
-  // ---- two plugin instances on one page (two people)
+  // ---- two plugin instances on one page (two people): one shared set of targets
   {
     const W = makeWorld(); const S = scene(W)
     const A = W.addPlugin('A'); const B = W.addPlugin('B')
     await A.send('init'); await B.send('init')
-    await A.select([S.screen]); await B.select([S.toolbar])
-    await A.send('overlay'); await B.send('overlay'); await W.run(5000)
-    report('two people show targets: two overlays, both panels on', W.overlays().length === 2 && A.state().overlayOn && B.state().overlayOn && health(W, A, 'A') && health(W, B, 'B'), W.overlays().length)
+    await A.select([S.screen]); await A.send('overlay'); await W.run(5000)
+    report('two people: A shows targets; B\'s open plugin follows (one overlay, both panels on)', W.overlays().length === 1 && A.state().overlayOn && B.state().overlayOn && health(W, A, 'A') && health(W, B, 'B'), { overlays: W.overlays().length, b: B.state().overlayOn })
+    await B.select([S.screen])
+    report('  ...B selects the same screen: B\'s button says Hide', B.selected().targets === 'hide', B.selected().targets)
     const sa = countScans(W, S.nav), sb = countScans(W, S.send)
     const ev = W.stats.events
     await W.run(60000)
     report('  ...and idle for a minute: neither keeps scanning or drawing', sa() === 0 && sb() === 0 && W.stats.events === ev, { a: sa(), b: sb(), events: W.stats.events - ev })
     W.user(() => { S.edit.x = 70 }, 'A'); await W.run(8000)
-    const a1 = sa(), b1 = sb()
     W.user(() => { const f = new W.N('FRAME', 'New on top', { w: 50, h: 50, x: 0, y: 4000 }); W.page.appendChild(f) }, 'B'); await W.run(20000)
     const ev2 = W.stats.events
     await W.run(60000)
-    report('  ...edits by both, then idle: both settle (no lifting war)', W.stats.events === ev2 && W.timers() === 0 && W.overlays().length === 2, { scansA: sa() - a1, scansB: sb() - b1, events: W.stats.events - ev2 })
-    const aEdit = W.overlays().map((o) => o.children.find((r) => r.name.indexOf('Edit ·') === 0)).filter(Boolean).map((r) => r.absoluteBoundingBox.x)
-    report('  ...both overlays follow the edit', aEdit.length === 2 && Math.abs(aEdit[0] - aEdit[1]) < 0.01, aEdit)
-    await A.send('overlay'); await W.run(3000)
-    report("  ...A hides: only B's overlay stays, B unaffected", W.overlays().length === 1 && B.state().overlayOn && health(W, B, 'B after A hides'))
-    await B.send('overlay')
-    report('  ...B hides: page clean', W.overlays().length === 0)
+    report('  ...edits by both, then idle: both settle on one overlay (no war)', W.stats.events === ev2 && W.timers() === 0 && W.overlays().length === 1, { events: W.stats.events - ev2, overlays: W.overlays().length })
+    const edit = W.rectsOf().filter((r) => r.name.indexOf('Edit ·') === 0)
+    report('  ...one target for the moved button, at its new place', edit.length === 1 && Math.abs(edit[0].absoluteBoundingBox.x + edit[0].absoluteBoundingBox.width / 2 - (S.edit.absoluteBoundingBox.x + 10)) < 0.01, edit.map((r) => r.absoluteBoundingBox))
+    await B.select([]); await B.send('overlay'); await W.run(3000)
+    report('  ...B hides: the page is clean, and A\'s panel says Show', W.overlays().length === 0 && !A.state().overlayOn && !B.state().overlayOn && health(W, A, 'A after B hides'), { overlays: W.overlays().length, a: A.state().overlayOn })
   }
   // ---- the same person with the file open in two windows (shared stored session list)
   {

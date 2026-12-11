@@ -136,7 +136,7 @@ const message = (P) => P.message()
     const sizes = W.rectsOf().map((r) => r.width)
     report('nothing selected, Size: Android applies to every shown screen', sizes.length === 4 && sizes.every((w) => w === 48) && S.A.screen.getSharedPluginData('touchtargets', 'platform') === 'android' && S.B.screen.getSharedPluginData('touchtargets', 'platform') === 'android', sizes)
     await P.switchPage(W.page2); await P.switchPage(W.page)
-    report('switching page and back: targets are off and nothing is left behind (as before)', !P.state().overlayOn && W.overlays().length === 0 && label(P) === 'show' && health(W, P, 'page'), { on: P.state().overlayOn })
+    report('switching page and back: the targets are still there and the panel picks them up (button says Hide)', P.state().overlayOn && W.overlays().length === 1 && W.rectsOf().length === 4 && label(P) === 'hide' && health(W, P, 'page'), { on: P.state().overlayOn, rects: W.rectsOf().length })
   }
   {
     // Two people: each one's screens are their own
@@ -144,7 +144,8 @@ const message = (P) => P.message()
     await P.select([S.A.screen]); await P.send('overlay')
     await Q.select([S.B.screen]); await Q.send('overlay')
     await Q.select([]); await Q.send('overlay')
-    report('two people: when one hides everything, the other\'s targets stay', W.overlays().length === 1 && P.state().overlayOn && on(W, 'Home') === 2 && health(W, P, 'two people'), { overlays: W.overlays().length })
+    // One shared set of targets per page: a Hide with nothing selected clears it for everyone.
+    report('two people: when one hides everything, the shared targets are cleared and the other\'s panel says Show', W.overlays().length === 0 && !P.state().overlayOn && health(W, P, 'two people'), { overlays: W.overlays().length, on: P.state().overlayOn })
   }
   for (const hidden of [false, true]) {
     // A selected layer dragged out of a shown frame: the button follows, also when nothing drawn changes

@@ -17,6 +17,9 @@
 //  - slots: what sits in a slot of an instance can be moved, wrapped and removed; the rest of an instance cannot
 const fs = require('fs')
 const vm = require('vm')
+// Which plugin's code is running, also after it has awaited something: Figma counts every change a plugin
+// makes as that plugin's (LOCAL to it), wherever in its async code the change happens.
+const { AsyncLocalStorage } = require('async_hooks')
 const path = require('path')
 
 // The built plugin. Run `npm run build` first (the npm scripts do).
@@ -35,6 +38,9 @@ function makeWorld(opts = {}) {
   const clock = { now: 1700000000000, seq: 0, timers: [] }
   const uncaught = []
   let actor = 'setup'
+  const running = new AsyncLocalStorage()
+  /** Who is making a change: the plugin whose code is running (even after an await), else the current actor. */
+  const who = () => running.getStore() || actor
   const vSetTimeout = (owner, fn, ms) => {
     const t = { id: ++clock.seq, at: clock.now + Math.max(0, Number(ms) || 0), fn, owner }
     clock.timers.push(t)
@@ -55,7 +61,7 @@ function makeWorld(opts = {}) {
       const prev = actor
       actor = best.owner
       ranTimers++
-      try { best.fn() } catch (e) { uncaught.push(e) }
+      try { best.owner && best.owner.indexOf('plugin:') === 0 ? running.run(best.owner, best.fn) : running.exit(best.fn) } catch (e) { uncaught.push(e) }
       await drain()
       actor = prev
     }
@@ -73,7 +79,7 @@ function makeWorld(opts = {}) {
       clock.now = Math.max(clock.now, best.at)
       const prev = actor
       actor = best.owner
-      try { best.fn() } catch (e) { uncaught.push(e) }
+      try { best.owner && best.owner.indexOf('plugin:') === 0 ? running.run(best.owner, best.fn) : running.exit(best.fn) } catch (e) { uncaught.push(e) }
       await drain()
       actor = prev
     }
@@ -91,6 +97,7 @@ function makeWorld(opts = {}) {
     const page = kind === 'DELETE' ? node._lastPage : pageOf(node)
     if (!page) return
     let c = pendingChanges.get(node._id)
+    const actor = who()
     if (!c) {
       c = { node, kind, props: new Set(), actor, page }
       pendingChanges.set(node._id, c)
@@ -126,7 +133,7 @@ function makeWorld(opts = {}) {
       stats.events += changes.length
       const prev = actor
       actor = 'plugin:' + l.plugin
-      try { l.f({ nodeChanges: changes }) } catch (e) { uncaught.push(e) }
+      try { running.run('plugin:' + l.plugin, () => l.f({ nodeChanges: changes })) } catch (e) { uncaught.push(e) }
       actor = prev
     }
     if (pendingChanges.size && flushTimer === null) flushTimer = vSetTimeout('system', flush, 0)
@@ -369,7 +376,7 @@ function makeWorld(opts = {}) {
     },
     // `flipV` models a vertical flip: rotation still reads 0, but the transform's y scale is -1.
     relativeTransform: (n) => { ensureLayout(); const a = (-n._rotation * Math.PI) / 180; const b = n._type === 'GROUP' ? groupBox(n) : n; const f = n._flipV ? -1 : 1; return [[Math.cos(a), -Math.sin(a) * f, b._x === undefined ? b.x : b._x], [Math.sin(a), Math.cos(a) * f, b._y === undefined ? b.y : b._y]] },
-    selection: (n) => (n._sel[actor.split(':')[1] || 'A'] || []).filter((s) => !raw(s)._removed && pageOf(raw(s)) === n),
+    selection: (n) => (n._sel[who().split(':')[1] || 'A'] || []).filter((s) => !raw(s)._removed && pageOf(raw(s)) === n),
   }
   // "The namespace must be at least 3 alphanumeric characters."
   const namespace = (v, what) => { if (typeof v !== 'string' || !/^[A-Za-z0-9]{3,}$/.test(v)) throw new Error(`in ${what}: namespace must be at least 3 alphanumeric characters, received ${JSON.stringify(v)}`); return v }
@@ -420,7 +427,7 @@ function makeWorld(opts = {}) {
     },
     minWidth: (n, v) => setMin(n, '_minWidth', v, 'minWidth'),
     minHeight: (n, v) => setMin(n, '_minHeight', v, 'minHeight'),
-    selection: (n, v) => { n._sel[actor.split(':')[1] || 'A'] = Array.from(v) },
+    selection: (n, v) => { n._sel[who().split(':')[1] || 'A'] = Array.from(v) },
     paddingLeft: simple('_padL', 'paddingLeft', (v) => num(v, 'set_paddingLeft')),
     paddingRight: simple('_padR', 'paddingRight', (v) => num(v, 'set_paddingRight')),
     paddingTop: simple('_padT', 'paddingTop', (v) => num(v, 'set_paddingTop')),
@@ -542,8 +549,11 @@ function makeWorld(opts = {}) {
       const out = []
       const types = criteria && criteria.types
       const keys = (criteria && criteria.pluginData && criteria.pluginData.keys) || []
+      const shared = criteria && criteria.sharedPluginData
       // "with keys a or b": any one of them is enough
-      const walk = (t) => { for (const c of t._children || []) { if ((!types || types.includes(c._type)) && (!keys.length ? Object.keys(c._data).some((k) => c._data[k] !== '') : keys.some((k) => (c._data[k] || '') !== ''))) out.push(c._p); walk(c) } }
+      const privateOk = (c) => !(criteria && criteria.pluginData) || (!keys.length ? Object.keys(c._data).some((k) => c._data[k] !== '') : keys.some((k) => (c._data[k] || '') !== ''))
+      const sharedOk = (c) => !shared || (shared.keys && shared.keys.length ? shared.keys.some((k) => (c._shared[shared.namespace + '\u0000' + k] || '') !== '') : Object.keys(c._shared).some((f) => f.indexOf(shared.namespace + '\u0000') === 0))
+      const walk = (t) => { for (const c of t._children || []) { if ((!types || types.includes(c._type)) && privateOk(c) && sharedOk(c)) out.push(c._p); walk(c) } }
       walk(n)
       return out
     },
@@ -605,7 +615,7 @@ function makeWorld(opts = {}) {
     const handlers = { selectionchange: [], currentpagechange: [], close: [] }
     const storage = Object.assign({}, popts.storage || {})
     const P = { name, posted, handlers, storage, currentPage: page, uiSize: null, resizeCalls: [], closed: false }
-    const asPlugin = (fn) => { const prev = actor; actor = 'plugin:' + name; try { return fn() } finally { actor = prev } }
+    const asPlugin = (fn) => { const prev = actor; actor = 'plugin:' + name; try { return running.run('plugin:' + name, fn) } finally { actor = prev } }
     const mk = (type, label) => {
       const n = new N(type, label)
       M.appendChild(raw(P.currentPage), n)
@@ -726,7 +736,7 @@ function makeWorld(opts = {}) {
     touchLayout()
   }
   /** Runs designer edits as the person using the given plugin instance (their changes are LOCAL to it). */
-  const user = (fn, who = 'A') => { const prev = actor; actor = 'user:' + who; try { return fn() } finally { actor = prev } }
+  const user = (fn, person = 'A') => { const prev = actor; actor = 'user:' + person; try { return running.exit(fn) } finally { actor = prev } }
 
   return {
     N, root, page, page2, byId, clock, run, step, user, clone, resurrect, addPlugin, plugins, uncaught, stats, raw, collection, collections,

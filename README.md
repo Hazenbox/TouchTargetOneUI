@@ -4,7 +4,7 @@ A Figma plugin that shows and checks touch targets, built as one accordion secti
 
 ## What it does
 
-- **Targets: Show / Hide.** Draws each tappable layer's hit area over the selected frame: green is full size, amber is reduced, red is too small. Nothing in the design moves. Targets follow the design as you edit: moving or resizing a layer moves its target a moment later. You can show targets on several screens: select another screen and press Show, and the first keeps its targets. Each screen keeps them until you press Hide with it (or a layer in it) selected. With nothing selected, Hide hides them on every screen. The button says what it will do for what is selected.
+- **Targets: Show / Hide.** Draws each tappable layer's hit area over the selected frame: green is full size, amber is reduced, red is too small. Nothing in the design moves. Targets follow the design as you edit: moving or resizing a layer moves its target a moment later. You can show targets on several screens: select another screen and press Show, and the first keeps its targets. Each screen keeps them until you press Hide with it (or a layer in it) selected. With nothing selected, Hide hides them on every screen. The button says what it will do for what is selected. Targets and notes stay in the file: closing the plugin or switching pages keeps them, until someone presses Hide. There is one shared set per page, like annotations: anyone who opens the plugin there picks it up, can show more screens or Hide them, and their panel follows when a teammate does.
 - **Size.** Pick `iOS – 44` or `Android – 48` on a frame. These are the platforms' own minimums: Apple's guidelines ask for a 44 × 44 pt hit region, and Material Design and Google's Android accessibility guidance ask for 48 × 48 dp. Every layer inside the frame follows and shows `auto (iOS)` or `auto (Android)`. A nested frame can pick its own. With nothing picked anywhere, iOS is used.
 - **Apply to a layer.** Turn a touch target on or off when the plugin gets a layer wrong; your choice always wins over what the plugin would decide. What it applies to follows Figma's own rule. On a main component (or a set of variants), every copy in this file follows, as with any change to a main component. On anything else (a copy, a wrapper frame, a group, a layer inside a copy), that layer only; a copy's own choice beats its main's, as an override does. A wrapper frame set to on gets a target, and a component inside it keeps its own. To change many copies of a library component at once, select them all (Select all matching layers).
 - **Containers: Add / Remove.** Add wraps small tappable layers in a frame of the target size, so the layout shifts. Remove undoes it.
@@ -50,7 +50,9 @@ Targets follow just after a change, not during a drag: Figma tells a plugin abou
 - **A variable mode set on a component while targets are shown.** Figma does not tell the plugin about it. The plugin checks when you select something else, so the target appears then. A mode a teammate sets is seen after Hide, then Show.
 - **Two versions on one file.** Use this version everywhere. An older copy of the plugin still reads and writes the old storage (see below), so the two would not see each other's choices.
 - **Rotated or flipped layers** are not wrapped, because wrapping would move them.
-- **Undo.** Figma keeps the plugin's drawing in the same undo history as your edits. Undo while targets are shown may step through target changes; the plugin repairs the targets, but redo may be lost. After the plugin is closed, undo can bring the overlay back; it is cleared the next time the plugin opens on that page.
+- **Undo.** Figma keeps the plugin's drawing in the same undo history as your edits. Undo while targets are shown may step through target changes; the plugin repairs the targets, but redo may be lost. Undo after Hide brings the targets back.
+- **While the plugin is closed** targets do not follow edits: Figma tells a plugin about changes only while it runs. When the plugin is opened on the page again, they are brought up to date at once.
+- **Removing the targets layer** (by hand, by undo of a Show, or by redo of a Hide) is the same as Hide. A layer someone put inside it by hand is moved back onto the page first, never deleted.
 
 ## Checks
 
@@ -78,7 +80,7 @@ The mock is not Figma: real auto layout, Figma's undo stack and its speed can on
 
 ## Where choices are stored
 
-Apply to a layer, Size and the note on each container are stored in the file as shared plugin data, under the namespace `touchtargets`. They do not depend on this plugin's id, and another plugin can read them:
+Apply to a layer, Size the note on each container and what is shown on each page are stored in the file as shared plugin data, under the namespace `touchtargets`. They do not depend on this plugin's id, and another plugin can read them:
 
 | Key | On | Value |
 | --- | --- | --- |
@@ -86,6 +88,8 @@ Apply to a layer, Size and the note on each container are stored in the file as 
 | `platform` | a layer | `ios` or `android` |
 | `components` | the document | JSON: component key (a variant's or a set's) → `yes` or `no` |
 | `container` | a container frame | JSON: how the layer inside was sized before |
+| `overlay` | the targets layer on a page | JSON: the frames shown and the notes, so they are picked up again |
+| `for` | each drawn target and note part | what it is drawn for, so any session can take it over |
 
 Earlier versions stored these privately (`tt-mark`, `tt-platform`, `tt-components`, `tt-wrapper`). When a page is opened with the plugin running, what is stored on that page is copied to shared data. A page that has not been opened with this version yet, and choices on layers inside a component instance, are still read from the old place, which only this plugin id can do.
 

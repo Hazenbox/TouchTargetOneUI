@@ -4,7 +4,10 @@ import { NoteIn, Platform, Point, Rect, Status, TargetIn, TargetOut, contains, e
 // Keys and sizes
 // ---------------------------------------------------------------------------
 
-const KEY_OVERLAY = 'tt-overlay' // on the overlay frame (private to this plugin: it only matters while the plugin runs)
+const KEY_OVERLAY = 'tt-overlay' // private tag on an overlay frame ('shared' now; older versions wrote a session tag)
+/** The private tag on the overlay that stays in the file. Not a session tag, so the cleanup of crashed runs never matches it. */
+const OVERLAY_TAG = 'shared'
+const OVERLAY_NAME = 'Touch targets (overlay, updated while the plugin is open)'
 
 /**
  * What the designer chose is stored as shared plugin data, so it does not depend on this
@@ -21,6 +24,30 @@ const KEY_WRAPPER: DataKey = { shared: 'container', old: 'tt-wrapper' } // on an
 const KEY_MARK: DataKey = { shared: 'mark', old: 'tt-mark' } // 'yes' | 'no' on a layer the designer marked by hand
 const KEY_COMPONENTS: DataKey = { shared: 'components', old: 'tt-components' } // on the document: component key -> 'yes' | 'no'
 const KEY_PLATFORM: DataKey = { shared: 'platform', old: 'tt-platform' } // 'ios' | 'android' on a layer; layers inside it follow
+/** Shared, on the overlay frame: what is shown on this page (frames and notes), so it survives the plugin closing. */
+const KEY_STATE = 'overlay'
+/** Shared, on each layer drawn in the overlay: what it is drawn for ('target:<id>', 'note:<key>', 'line:<key>:<n>', 'arrow:<key>:<n>'). */
+const KEY_FOR = 'for'
+
+/** True for the overlay that holds the targets on a page (the one that stays in the file). */
+function isOverlayFrame(node: BaseNode): node is FrameNode {
+  try {
+    return node.type === 'FRAME' && node.getSharedPluginData(SHARED, KEY_STATE) !== ''
+  } catch (e) {
+    return false
+  }
+}
+
+/** Figma's layer ids ("12:345") in creation order, so every session picks the same overlay when there are two. */
+function byId(a: BaseNode, b: BaseNode): number {
+  const pa = a.id.split(':').map(Number)
+  const pb = b.id.split(':').map(Number)
+  return pa[0] - pb[0] || (pa[1] || 0) - (pb[1] || 0)
+}
+
+function overlaysOnPage(): FrameNode[] {
+  return (figma.currentPage.children.filter((n) => isOverlayFrame(n)) as FrameNode[]).sort(byId)
+}
 
 function readData(node: BaseNode, key: DataKey): string {
   const v = node.getSharedPluginData(SHARED, key.shared)
@@ -629,6 +656,8 @@ function shownFramesOf(sel: readonly SceneNode[], live: readonly SceneNode[]): (
 /** Switches targets off everywhere on this page. */
 function hideAll(): void {
   instanceNotes = []
+  knownState = ''
+  heldIds = []
   overlayOn = false
   pinned = null
   cache = null
@@ -927,6 +956,28 @@ function retire(id: string): void {
  * Takes the targets off the canvas. `deep` also looks inside frames for a copy of the
  * overlay the designer may have made by hand; used when targets are switched off for good.
  */
+/**
+ * Moves layers that are not the plugin's drawing out of an overlay, onto the page where they are now, so
+ * removing the overlay never removes part of the design (something put in it by hand while it was unlocked).
+ */
+function rescueDesign(frame: FrameNode): void {
+  try {
+    if (isGone(frame)) return
+    const page = figma.currentPage
+    for (const child of frame.children.slice()) {
+      if (child.getSharedPluginData(SHARED, KEY_FOR)) continue
+      const b = child.absoluteBoundingBox
+      page.appendChild(child)
+      if (b && 'x' in child) {
+        child.x = b.x
+        child.y = b.y
+      }
+    }
+  } catch (e) {
+    // The overlay or the layer was deleted meanwhile.
+  }
+}
+
 function removeOverlay(deep = false): void {
   // A target the designer dragged out of the overlay is still ours to clean up.
   drawn.forEach((d) => {
@@ -938,6 +989,7 @@ function removeOverlay(deep = false): void {
   })
   // The reference covers an overlay left on a page the designer has since navigated away from.
   if (overlayRef && !isGone(overlayRef)) {
+    rescueDesign(overlayRef)
     overlayRef.remove()
     lastOwnWrite = Date.now()
   }
@@ -954,11 +1006,16 @@ function removeOverlay(deep = false): void {
   overlayRef = null
   drawn = new Map()
   noteDrawn = new Map()
-  figma.currentPage.findChildren((n) => n.getPluginData(KEY_OVERLAY) === SESSION).forEach((n) => n.remove())
+  // The overlay is shared by everyone on the page: Hide takes away every copy of it.
+  figma.currentPage.findChildren((n) => n.getPluginData(KEY_OVERLAY) === SESSION || isOverlayFrame(n)).forEach((n) => {
+    rescueDesign(n as FrameNode)
+    n.remove()
+  })
   if (deep) {
+    clearStrayParts()
     try {
       figma.currentPage.findAllWithCriteria({ types: ['FRAME'], pluginData: { keys: [KEY_OVERLAY] } }).forEach((n) => {
-        if (!isGone(n) && n.getPluginData(KEY_OVERLAY) === SESSION) n.remove()
+        if (!isGone(n) && (n.getPluginData(KEY_OVERLAY) === SESSION || isOverlayFrame(n))) n.remove()
       })
     } catch (e) {
       // This only looks for a hand-made copy of the overlay inside a frame. The overlay itself is already gone.
@@ -972,16 +1029,18 @@ function removeLeftoverOverlays(): void {
   figma.currentPage
     .findChildren((n) => {
       // Only a frame carrying one of our own well-formed tags. Never anything untagged.
-      if (n.type !== 'FRAME') return false
+      // The overlay that stays in the file is never a leftover.
+      if (n.type !== 'FRAME' || n.getSharedPluginData(SHARED, KEY_STATE) !== '') return false
       const tag = n.getPluginData(KEY_OVERLAY)
       return isSessionTag(tag) && earlierSessions.indexOf(tag) >= 0
     })
     .forEach((n) => n.remove())
 }
 
-function newTarget(frame: FrameNode): Drawn {
+function newTarget(frame: FrameNode, forId: string): Drawn {
   const rect = figma.createRectangle()
   frame.appendChild(rect)
+  rect.setSharedPluginData(SHARED, KEY_FOR, `target:${forId}`)
   rect.cornerRadius = 4
   rect.strokeWeight = 1
   rect.strokeAlign = 'INSIDE'
@@ -1005,22 +1064,47 @@ function syncOverlay(s: Scan, careful: boolean): void {
   })
   const noteBoxes: { x: number; y: number; width: number; height: number }[] = []
   for (const n of liveNotes()) for (const o of n.owners) noteBoxes.push(o.absoluteBoundingBox as { x: number; y: number; width: number; height: number })
-  if (!shown.length && !noteBoxes.length) {
+  // The overlay also keeps what is shown, so it stays while any frame is shown, even one with nothing tappable.
+  const liveRoots = livePinned()
+  if (!shown.length && !noteBoxes.length && !liveRoots.length) {
     removeOverlay()
     return
   }
   let wrote = false
 
+  // The overlay has gone (removed by hand, undo, redo, or a teammate's Hide): that is a Hide. Figma reports it a
+  // moment later, and the page is read again then. Until then, draw nothing.
+  if (overlayRef && isGone(overlayRef)) {
+    pending.reload = true
+    scheduleLive()
+    return
+  }
+  // There is only one overlay per page, shared by everyone. A teammate (or an earlier run) may have made it:
+  // use the first one, and let the careful pass below clear away any copies.
+  if (!overlayRef || isGone(overlayRef)) {
+    const existing = overlaysOnPage()[0]
+    if (existing) adoptFrame(existing)
+  } else if (careful) {
+    const first = overlaysOnPage()[0]
+    if (first && first !== overlayRef) adoptFrame(first)
+  }
+
   if (!overlayRef || overlayRef.removed) {
     removeOverlay()
-    const boxes = shown.map((x) => x.o.effective).concat(noteBoxes.map((b) => ({ x: b.x, y: b.y, w: b.width, h: b.height })))
+    const rootBoxes = liveRoots.map((r) => r.absoluteBoundingBox).filter((b): b is Rect & { width: number; height: number } => !!b)
+    const boxes = shown
+      .map((x) => x.o.effective)
+      .concat(noteBoxes.map((b) => ({ x: b.x, y: b.y, w: b.width, h: b.height })))
+      .concat(shown.length || noteBoxes.length ? [] : rootBoxes.map((b) => ({ x: b.x, y: b.y, w: 1, h: 1 })))
     const minX = Math.min(...boxes.map((b) => b.x))
     const minY = Math.min(...boxes.map((b) => b.y))
     const maxX = Math.max(...boxes.map((b) => b.x + b.w))
     const maxY = Math.max(...boxes.map((b) => b.y + b.h))
     const frame = figma.createFrame()
-    frame.name = 'Touch targets (overlay, removed when the plugin closes)'
-    frame.setPluginData(KEY_OVERLAY, SESSION)
+    frame.name = OVERLAY_NAME
+    frame.setPluginData(KEY_OVERLAY, OVERLAY_TAG)
+    knownState = stateJson()
+    frame.setSharedPluginData(SHARED, KEY_STATE, knownState)
     frame.fills = []
     frame.clipsContent = false
     figma.currentPage.appendChild(frame)
@@ -1036,6 +1120,9 @@ function syncOverlay(s: Scan, careful: boolean): void {
     wrote = true
   }
   const frame = overlayRef
+  // Layers drawn by another session (a teammate, or this person before the plugin was closed) are taken over,
+  // so they are moved and updated rather than drawn a second time.
+  if (careful) adoptChildren(frame)
   if (careful && frame.parent !== figma.currentPage) {
     // The overlay was dragged into a frame: every target would be drawn offset. Put it back on the page.
     figma.currentPage.appendChild(frame)
@@ -1072,7 +1159,7 @@ function syncOverlay(s: Scan, careful: boolean): void {
       }
     }
     if (!d) {
-      d = newTarget(frame)
+      d = newTarget(frame, o.id)
       drawn.set(o.id, d)
     }
     const label = `${name} · ${fmt(e.w)}×${fmt(e.h)} · ${STATUS_WORD[o.status]}`
@@ -1102,7 +1189,7 @@ function syncOverlay(s: Scan, careful: boolean): void {
       // The target was deleted behind our back (undo, usually) before Figma told us. Draw it again.
       if (!isGone(d.rect)) throw err
       retire(d.rect.id)
-      d = newTarget(frame)
+      d = newTarget(frame, o.id)
       drawn.set(o.id, d)
       paint(d)
     }
@@ -1133,13 +1220,16 @@ function syncOverlay(s: Scan, careful: boolean): void {
     noteDrawn.forEach((d) => noteParts(d).forEach((n) => tracked.add(n.id)))
     for (const child of frame.children.slice()) {
       if (tracked.has(child.id)) continue
+      // Only the plugin's own drawing goes. A layer someone put in the overlay by hand is theirs: left alone.
+      if (!child.getSharedPluginData(SHARED, KEY_FOR)) continue
       const id = child.id
       child.remove()
       retire(id)
       wrote = true
     }
-    // Undo can bring back an older copy of the targets: keep only the current one.
-    figma.currentPage.findChildren((n) => n !== frame && n.getPluginData(KEY_OVERLAY) === SESSION).forEach((n) => {
+    // Undo, or two people showing targets at the same moment, can leave a second overlay: keep only this one.
+    figma.currentPage.findChildren((n) => n !== frame && (n.getPluginData(KEY_OVERLAY) === SESSION || isOverlayFrame(n))).forEach((n) => {
+      rescueDesign(n as FrameNode)
       n.remove()
       wrote = true
     })
@@ -1153,7 +1243,159 @@ function syncOverlay(s: Scan, careful: boolean): void {
       wrote = true
     }
   }
+  // What is shown is kept on the overlay, so it is there again when the plugin is next opened, by anyone.
+  if (saveState(frame)) wrote = true
   if (wrote) lastOwnWrite = Date.now()
+}
+
+/** The state this session last read from the overlay or wrote to it. Anything else there was written by someone else since. */
+let knownState = ''
+/** Frames in the saved state that Figma did not answer about in time: kept, so they are not dropped from the file. */
+let heldIds: string[] = []
+
+/** What is shown on this page, as stored on the overlay. */
+interface SavedState {
+  v: 1
+  pinned: string[]
+  notes: { key: string; owners: string[]; component: string; localId: string }[]
+}
+
+function stateJson(): string {
+  const ids = livePinned().map((n) => n.id)
+  for (const id of heldIds) if (ids.indexOf(id) < 0) ids.push(id)
+  const state: SavedState = {
+    v: 1,
+    pinned: ids,
+    notes: instanceNotes
+      .map((n) => ({ key: n.key, owners: n.owners.filter((o) => !isGone(o)).map((o) => o.id), component: n.component, localId: n.localId }))
+      .filter((n) => n.owners.length > 0),
+  }
+  return JSON.stringify(state)
+}
+
+/** Writes what is shown onto the overlay when it changed. Returns true when it wrote. */
+function saveState(frame: FrameNode): boolean {
+  const json = stateJson()
+  const now = frame.getSharedPluginData(SHARED, KEY_STATE)
+  if (now === json) {
+    knownState = json
+    return false
+  }
+  // Someone else changed what is shown since this session last looked: read theirs, do not write over it.
+  if (knownState && now && now !== knownState) {
+    pending.reload = true
+    scheduleLive()
+    return false
+  }
+  frame.setSharedPluginData(SHARED, KEY_STATE, json)
+  knownState = json
+  return true
+}
+
+function readState(frame: FrameNode): SavedState {
+  const empty: SavedState = { v: 1, pinned: [], notes: [] }
+  try {
+    const raw = JSON.parse(frame.getSharedPluginData(SHARED, KEY_STATE))
+    if (!raw || typeof raw !== 'object') return empty
+    const pinnedIds = Array.isArray(raw.pinned) ? raw.pinned.filter((x: unknown) => typeof x === 'string') : []
+    const notes = Array.isArray(raw.notes)
+      ? raw.notes
+          .filter((n: any) => n && typeof n.key === 'string' && Array.isArray(n.owners) && typeof n.component === 'string')
+          .map((n: any) => ({ key: n.key, owners: n.owners.filter((x: unknown) => typeof x === 'string'), component: n.component, localId: typeof n.localId === 'string' ? n.localId : '' }))
+      : []
+    return { v: 1, pinned: pinnedIds, notes }
+  } catch (e) {
+    return empty
+  }
+}
+
+/** Makes an existing overlay frame this session's own: its targets are taken over by the next careful pass. */
+function adoptFrame(frame: FrameNode): void {
+  // The same overlay again: what this session tracks in it is still right.
+  if (overlayRef === frame && !isGone(frame)) return
+  overlayRef = frame
+  overlayOrigin = { x: frame.x, y: frame.y }
+  drawn = new Map()
+  noteDrawn = new Map()
+  own(frame.id)
+  // Someone may have unlocked it to look inside: lock it again, so it is not edited by accident.
+  if (!frame.locked) frame.locked = true
+}
+
+/** Counts a layer as this session's own drawing. Undo can bring back a layer that was retired: it is ours again. */
+function own(id: string): void {
+  retiredIds.delete(id)
+  ownIds.add(id)
+}
+
+/**
+ * Takes over the layers in the overlay that are not tracked yet, by what each is drawn for. A second layer
+ * drawn for the same thing (two sessions drawing at once) is removed: the one Figma made first stays.
+ */
+function adoptChildren(frame: FrameNode): void {
+  const kids = frame.children.slice().sort(byId)
+  const notes = new Map<string, { box?: FrameNode; lines: Map<number, VectorNode>; arrows: Map<number, VectorNode> }>()
+  const part = (key: string) => {
+    let n = notes.get(key)
+    if (!n) notes.set(key, (n = { lines: new Map(), arrows: new Map() }))
+    return n
+  }
+  const extra: SceneNode[] = []
+  for (const child of kids) {
+    let tag = ''
+    try {
+      tag = child.getSharedPluginData(SHARED, KEY_FOR)
+    } catch (e) {
+      continue
+    }
+    if (tag.indexOf('target:') === 0 && child.type === 'RECTANGLE') {
+      const id = tag.slice(7)
+      const d = drawn.get(id)
+      if (d && !isGone(d.rect) && d.rect !== child) {
+        // Two drawn for one target (two sessions at once): every session keeps the one Figma made first.
+        if (byId(child, d.rect) < 0) {
+          extra.push(d.rect)
+          drawn.set(id, { rect: child, sig: '', status: '', label: '' })
+          own(child.id)
+        } else extra.push(child)
+      } else if (!d || isGone(d.rect)) {
+        drawn.set(id, { rect: child, sig: '', status: '', label: '' })
+        own(child.id)
+      }
+    } else if (tag.indexOf('note:') === 0 && child.type === 'FRAME') {
+      const n = part(tag.slice(5))
+      if (n.box) extra.push(child)
+      else n.box = child
+    } else if ((tag.indexOf('line:') === 0 || tag.indexOf('arrow:') === 0) && child.type === 'VECTOR') {
+      const rest = tag.slice(tag.indexOf(':') + 1)
+      const at = rest.lastIndexOf(':')
+      const key = rest.slice(0, at)
+      const i = Number(rest.slice(at + 1))
+      const list = tag.indexOf('line:') === 0 ? part(key).lines : part(key).arrows
+      if (list.has(i)) extra.push(child)
+      else list.set(i, child)
+    }
+  }
+  notes.forEach((n, key) => {
+    const known = noteDrawn.get(key)
+    const text = n.box && n.box.children[0] && n.box.children[0].type === 'TEXT' ? (n.box.children[0] as TextNode) : null
+    if (known || !n.box || !text) return // the untracked parts are cleared below, and the note drawn again
+    const lines: VectorNode[] = []
+    const arrows: VectorNode[] = []
+    for (let i = 0; n.lines.has(i) && n.arrows.has(i); i++) {
+      lines.push(n.lines.get(i) as VectorNode)
+      arrows.push(n.arrows.get(i) as VectorNode)
+    }
+    noteDrawn.set(key, { box: n.box, text, lines, arrows, sig: '', textSig: '' })
+    for (const x of [n.box, text, ...lines, ...arrows]) own(x.id)
+  })
+  for (const x of extra) {
+    try {
+      x.remove()
+    } catch (e) {
+      // already gone
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1333,8 +1575,9 @@ function styleLine(v: VectorNode): void {
   v.cornerRadius = 8
 }
 
-function newVector(frame: FrameNode): VectorNode {
+function newVector(frame: FrameNode, tag: string): VectorNode {
   const v = figma.createVector()
+  v.setSharedPluginData(SHARED, KEY_FOR, tag)
   // Lines go under the notes: insert at the bottom of the overlay.
   frame.insertChild(0, v)
   styleLine(v)
@@ -1342,9 +1585,10 @@ function newVector(frame: FrameNode): VectorNode {
   return v
 }
 
-function newNote(frame: FrameNode, fonts: { regular: FontName; bold: FontName }): NoteDrawn {
+function newNote(frame: FrameNode, fonts: { regular: FontName; bold: FontName }, key: string): NoteDrawn {
   const box = figma.createFrame()
   frame.appendChild(box)
+  box.setSharedPluginData(SHARED, KEY_FOR, `note:${key}`)
   box.layoutMode = 'VERTICAL'
   box.resize(NOTE.width, 40)
   box.primaryAxisSizingMode = 'AUTO' // the height follows the text
@@ -1445,7 +1689,7 @@ function drawNotes(frame: FrameNode): boolean {
       d = undefined
     }
     if (!d) {
-      d = newNote(frame, fonts)
+      d = newNote(frame, fonts, note.key)
       noteDrawn.set(note.key, d)
       wrote = true
     }
@@ -1463,8 +1707,9 @@ function drawNotes(frame: FrameNode): boolean {
       .slice(0, MAX_ARROWS)
     // One connector and one arrow per copy pointed at.
     while (d.lines.length < shown.length) {
-      d.lines.push(newVector(frame))
-      d.arrows.push(newVector(frame))
+      const i = d.lines.length
+      d.lines.push(newVector(frame, `line:${note.key}:${i}`))
+      d.arrows.push(newVector(frame, `arrow:${note.key}:${i}`))
       wrote = true
     }
     while (d.lines.length > shown.length) {
@@ -2216,6 +2461,126 @@ async function refresh(said?: string | Said, mode: ScanMode = 'full', careful = 
   return s
 }
 
+/**
+ * Drawn layers (targets, note parts) that ended up outside the overlay, dragged out by hand or left in a copy
+ * of it: they belong to no one any more, so they go. Looked for only when the overlay is read again or hidden.
+ */
+function clearStrayParts(): void {
+  let tagged: SceneNode[] = []
+  try {
+    tagged = figma.currentPage.findAllWithCriteria({ sharedPluginData: { namespace: SHARED, keys: [KEY_FOR] } }) as SceneNode[]
+  } catch (e) {
+    return
+  }
+  const frame = overlayRef && !isGone(overlayRef) ? overlayRef : null
+  for (const n of tagged) {
+    try {
+      if (isGone(n) || (frame && (n.parent === frame || (n.parent && n.parent.parent === frame)))) continue
+      // Inside a copy of the overlay: that copy goes as a whole when it is found.
+      let inCopy = false
+      for (let p = n.parent; p && p.type !== 'PAGE'; p = p.parent) if (p !== frame && isOverlayFrame(p)) inCopy = true
+      if (inCopy) continue
+      // A note's text is inside its note: it goes with it.
+      if (n.parent && n.parent.type === 'FRAME' && (n.parent as FrameNode).getSharedPluginData(SHARED, KEY_FOR).indexOf('note:') === 0) continue
+      // Only what this session drew and lost track of. A target or note copied into the design on purpose stays.
+      if (!ownIds.has(n.id) && !retiredIds.has(n.id)) continue
+      const id = n.id
+      n.remove()
+      retire(id)
+    } catch (e) {
+      // deleted meanwhile
+    }
+  }
+}
+
+/**
+ * Picks up what is shown on this page from the overlay in the file: on opening the plugin, on changing page,
+ * and when a teammate shows or hides targets. With no overlay on the page, nothing is shown.
+ */
+async function adoptFromPage(): Promise<void> {
+  const page = figma.currentPage
+  const started = epoch
+  const frames = overlaysOnPage()
+  const readAs = frames.map((f) => `${f.id}=${f.getSharedPluginData(SHARED, KEY_STATE)}`).join('|')
+  if (!frames.length) {
+    if (overlayOn || pinned || instanceNotes.length) {
+      overlayOn = false
+      pinned = null
+      instanceNotes = []
+      cache = null
+      epoch++
+      overlayRef = null
+      drawn = new Map()
+      noteDrawn = new Map()
+    }
+    return
+  }
+  // Copies of the overlay (two people at once, or undo) are read together; the first one is kept.
+  const ids: string[] = []
+  const saved = new Map<string, SavedState['notes'][0]>()
+  for (const f of frames) {
+    const st = readState(f)
+    for (const id of st.pinned) if (ids.indexOf(id) < 0) ids.push(id)
+    for (const n of st.notes) if (!saved.has(n.key)) saved.set(n.key, n)
+  }
+  const held: string[] = []
+  const noAnswer = { none: true }
+  const resolve = async (id: string): Promise<SceneNode | null> => {
+    try {
+      const n = await bounded<BaseNode | null | typeof noAnswer>(figma.getNodeByIdAsync(id), noAnswer, 8000, slowNote)
+      // Figma did not answer in time: not known to be gone, so it stays in the file.
+      if (n === noAnswer) {
+        held.push(id)
+        return null
+      }
+      const node = n as BaseNode | null
+      if (!node || isGone(node) || node.type === 'PAGE' || node.type === 'DOCUMENT' || !isOnCurrentPage(node)) return null
+      // A saved id that points into the overlay itself (damaged or hand-edited state) is not a frame of the design.
+      if (isOverlayLayer(node as SceneNode)) return null
+      return node as SceneNode
+    } catch (e) {
+      return null
+    }
+  }
+  const roots: SceneNode[] = []
+  for (const id of ids) {
+    const n = await resolve(id)
+    if (n) roots.push(n)
+  }
+  const restored: Note[] = []
+  for (const n of Array.from(saved.values())) {
+    const owners: SceneNode[] = []
+    for (const id of n.owners) {
+      const o = await resolve(id)
+      if (o) owners.push(o)
+    }
+    if (owners.length) restored.push({ key: n.key, owners, component: n.component, localId: n.localId })
+  }
+  // The page changed, or something was shown or hidden, while Figma was being asked: this reading is out of date.
+  if (closed || figma.currentPage !== page || epoch !== started) return
+  // A teammate showed or hid something while this was being read: read again rather than act on old state.
+  const nowFrames = overlaysOnPage()
+  if (nowFrames.map((f) => `${f.id}=${f.getSharedPluginData(SHARED, KEY_STATE)}`).join('|') !== readAs) {
+    pending.reload = true
+    scheduleLive()
+    return
+  }
+  const first = nowFrames[0]
+  if (!first) return
+  knownState = first.getSharedPluginData(SHARED, KEY_STATE)
+  heldIds = held
+  adoptFrame(first)
+  clearStrayParts()
+  pinned = roots.length ? outermost(roots) : null
+  overlayOn = roots.length > 0
+  instanceNotes = overlayOn ? restored : []
+  if (instanceNotes.length) await loadNoteFonts()
+  cache = null
+  epoch++
+  // An overlay whose frames are all gone shows nothing: it is cleared away (unless Figma could not say).
+  if (!overlayOn && !held.length) removeOverlay(true)
+}
+
 async function handle(msg: { type: string; [k: string]: unknown }): Promise<void> {
   switch (msg.type) {
     case 'tt:init': {
@@ -2229,7 +2594,14 @@ async function handle(msg: { type: string; [k: string]: unknown }): Promise<void
       removeLeftoverOverlays()
       moveOldChoices()
       watchSelection()
+      // Targets shown earlier (by anyone) are still on the page: take them over and bring them up to date.
+      await adoptFromPage()
       await refresh('')
+      break
+    }
+    case 'tt:adopt': {
+      await adoptFromPage()
+      await refresh(undefined, 'full', true)
       break
     }
     case 'tt:size': {
@@ -2570,7 +2942,7 @@ const OWN_ECHO_WINDOW = 800
 const SETTLE_DELAY = 1500
 const SETTLE_MAX_WAIT = 4000
 
-const freshPending = () => ({ any: false, full: false, reparent: false, careful: false, created: false, echo: false, settle: false })
+const freshPending = () => ({ any: false, full: false, reparent: false, careful: false, created: false, echo: false, settle: false, reload: false })
 let pending = freshPending()
 let liveTimer: number | undefined
 let liveRunning = false
@@ -2589,17 +2961,12 @@ function fireLive(): void {
   if (liveRunning) return
   const p = pending
   pending = freshPending()
-  if (!overlayOn) {
-    // Undo can bring back targets that were already hidden: clear them away again.
-    if (p.careful || p.created) {
-      try {
-        removeOverlay()
-      } catch (e) {
-        report(e)
-      }
-    }
+  // A teammate showed or hid targets, or undo brought an overlay back: read what is shown from the overlay.
+  if (p.reload || (!overlayOn && (p.careful || p.created))) {
+    enqueue({ type: 'tt:adopt' })
     return
   }
+  if (!overlayOn) return
   if (!p.any) {
     // Only our own drawing was reported. Check once, a little later, that the canvas matches.
     if (p.echo) armSettle(false)
@@ -2620,7 +2987,7 @@ function liveDone(mode: ScanMode, wasSettle: boolean): void {
     // A light pass trusts what Figma reported. Look at everything once the designer pauses.
     armSettle(true)
   }
-  if (pending.any || pending.echo || pending.created) scheduleLive()
+  if (pending.any || pending.echo || pending.created || pending.reload) scheduleLive()
 }
 
 function armSettle(full: boolean): void {
@@ -2660,7 +3027,7 @@ function onNodeChange(event: NodeChangeEvent): void {
     pending.any = true
     pending.full = true
   }
-  if (pending.any || pending.echo || pending.created) scheduleLive()
+  if (pending.any || pending.echo || pending.created || pending.reload) scheduleLive()
   // Moving a selected layer into or out of a shown frame changes what Show / Hide does, even
   // when nothing drawn changes (the frame may be hidden): check the button again.
   if (overlayOn && event.nodeChanges.some((c) => c.type !== 'PROPERTY_CHANGE' || c.properties.indexOf('parent') >= 0)) scheduleLabelCheck()
@@ -2707,12 +3074,23 @@ function classify(event: NodeChangeEvent): void {
   const longAfterDrawing = Date.now() - lastOwnWrite > OWN_ECHO_WINDOW
   for (const c of event.nodeChanges) {
     if (c.type === 'CREATE') pending.created = true
+    // A teammate removed the overlay or changed what it shows (their Hide or Show): follow it, never redraw over it.
+    if (c.origin === 'REMOTE' && overlayRef && c.id === overlayRef.id && (c.type === 'DELETE' || (c.type === 'PROPERTY_CHANGE' && c.properties.indexOf('pluginData') >= 0))) {
+      pending.reload = true
+      continue
+    }
     if (retiredIds.has(c.id)) {
       // A target we removed. Its removal being reported is expected; anything else means undo brought it back.
       if (c.type !== 'DELETE') {
         pending.any = true
         pending.careful = true
       }
+      continue
+    }
+    if (overlayRef && c.id === overlayRef.id && c.type === 'DELETE') {
+      // The whole overlay was removed: by hand, by undo of a Show, by redo of a Hide, or by a teammate's Hide.
+      // All of these mean "hide": read what the page shows now (nothing, unless another overlay is there).
+      pending.reload = true
       continue
     }
     if (ownIds.has(c.id)) {
@@ -2735,6 +3113,31 @@ function classify(event: NodeChangeEvent): void {
       if (node.type === 'COMPONENT' || node.type === 'COMPONENT_SET') mainModeById.clear()
     } catch (e) {
       mainModeById.clear()
+    }
+    // What is shown is kept on the overlay. A teammate changing it (Show, Hide), or an overlay appearing that this
+    // session did not make (a teammate's first Show, or undo), means reading it again.
+    {
+      let overlayFrame = false
+      try {
+        overlayFrame = !node.removed && isOverlayFrame(node)
+      } catch (e) {
+        overlayFrame = false
+      }
+      // Only the overlay at the top of the page is the overlay; a copy made inside a frame is not.
+      try {
+        if (overlayFrame && (!(node as SceneNode).parent || ((node as SceneNode).parent as BaseNode).type !== 'PAGE')) overlayFrame = false
+      } catch (e) {
+        overlayFrame = false
+      }
+      const ours = !!overlayRef && c.id === overlayRef.id
+      if ((ours || overlayFrame) && c.origin === 'REMOTE' && (c.type !== 'PROPERTY_CHANGE' || c.properties.indexOf('pluginData') >= 0)) {
+        pending.reload = true
+        continue
+      }
+      if (overlayFrame && c.type === 'CREATE' && !ownIds.has(c.id)) {
+        pending.reload = true
+        continue
+      }
     }
     // A teammate's plugin drawing its own targets is not a change to the design.
     if (c.origin === 'REMOTE' && !node.removed) {
@@ -2816,12 +3219,13 @@ figma.on('currentpagechange', () => {
   pinned = null
   cache = null
   epoch++
+  // The targets on the page left behind stay there: they are part of the file. Only this session lets go of them.
+  knownState = ''
+  heldIds = []
+  overlayRef = null
+  drawn = new Map()
+  noteDrawn = new Map()
   // Each step on its own: a failure in one must not stop the plugin listening on the new page.
-  try {
-    removeOverlay(true)
-  } catch (e) {
-    report(e)
-  }
   try {
     removeLeftoverOverlays()
   } catch (e) {
@@ -2838,16 +3242,13 @@ figma.on('currentpagechange', () => {
   } catch (e) {
     report(e)
   }
-  enqueue({ type: 'tt:selection' })
+  // Whatever is shown on the new page is picked up.
+  enqueue({ type: 'tt:adopt' })
 })
 
 figma.on('close', () => {
+  // The targets and notes stay in the file until someone presses Hide. They are brought up to date the next
+  // time the plugin is opened on this page, by anyone.
   closed = true
-  overlayOn = false
   epoch++
-  try {
-    removeOverlay(true)
-  } catch (e) {
-    // The plugin is closing: nothing can be shown. A leftover overlay is cleared on the next run.
-  }
 })

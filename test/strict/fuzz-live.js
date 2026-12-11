@@ -27,7 +27,8 @@ async function one(seed) {
   // a copy of a local component holding a small button: Add cannot wrap it there, and leaves a note
   const navMain = new W.N('COMPONENT', 'Nav', { w: 200, h: 48, x: 0, y: 2000 }); W.page.appendChild(navMain)
   const nav = new W.N('INSTANCE', 'Nav copy', { w: 200, h: 48, x: 0, y: 700, main: navMain }); W.attach(nav, button(W, 'Locked', { w: 20, h: 20, x: 150, y: 14 })); S.screen.appendChild(nav)
-  const A = W.addPlugin('A'); await A.send('init')
+  let A = W.addPlugin('A'); await A.send('init')
+  let generation = 0
   const log = []
   let pinned = null
   // What sits in a slot is the designer's own; the rest of an instance cannot be edited.
@@ -40,6 +41,15 @@ async function one(seed) {
   // The plugin pins the outermost selected layers: one selected inside another selected one is not pinned separately.
   const pageOf = (n) => { let p = n; while (p && p.type !== 'PAGE') p = p.parent; return p }
   const outermost = (sel) => sel.filter((n) => { for (let p = n.parent; p; p = p.parent) if (sel.indexOf(p) >= 0) return false; return true })
+  // What is shown, as the file says (an overlay deleted by hand before the plugin repaired it is a Hide).
+  // The plugin reads it from there when it opens or comes back to the page; so does this model.
+  const fromFile = () => {
+    const ov = W.overlays()[0]
+    let ids = []
+    try { ids = ov ? JSON.parse(ov.getSharedPluginData('touchtargets', 'overlay')).pinned : [] } catch (e) { ids = [] }
+    const nodes = ids.map((id) => W.byId.get(id)).filter((r) => r && !r._removed && pageOf(r._p) === W.page).map((r) => r._p)
+    pinned = nodes.length ? outermost(nodes) : null
+  }
   const ops = {
     move: () => { const n = pick(editable()); if (!n) return; W.user(() => { n.x = n.x + ri(-60, 60); n.y = n.y + ri(-60, 60) }); return `move ${n.name}` },
     resize: () => { const n = pick(editable().filter((x) => x.type !== 'GROUP')); if (!n) return; const w = pick([0.01, 8, 20, 44, 48, 100, 300, 330, 400]), h = pick([0.01, 8, 20, 44, 48, 100, 470, 500, 900]); W.user(() => n.resize(w, h)); return `resize ${n.name} ${w}x${h}` },
@@ -92,11 +102,19 @@ async function one(seed) {
     },
     remove: async () => { A.raw({ type: 'tt:remove' }); return 'Remove' },
     undoRect: () => { const r = pick(W.rectsOf()); if (!r) return; W.user(() => (rnd() < 0.5 ? r.remove() : (r.x = r.x + 77))); return 'undo-like damage to a target' },
-    undoOverlay: () => { const o = W.overlays()[0]; if (!o) return; W.user(() => (rnd() < 0.5 ? o.remove() : (o.x = o.x - 50))); return 'undo-like damage to the overlay' },
-    page: async () => { await A.switchPage(W.page2, ri(0, 200)); await A.switchPage(W.page, ri(0, 200)); pinned = null; return 'page away and back' },
+    // Removing the whole targets layer is a Hide (by hand, undo of Show, redo of Hide); moving it is repaired.
+    undoOverlay: () => { const o = W.overlays()[0]; if (!o) return; if (rnd() < 0.5) { W.user(() => o.remove()); pinned = null; return 'targets layer removed (a Hide)' } W.user(() => { o.x = o.x - 50 }); return 'targets layer moved' },
+    // What is shown stays on the page (it is part of the file): coming back picks it up again.
+    page: async () => { await A.switchPage(W.page2, ri(0, 200)); await A.switchPage(W.page, ri(0, 200)); await W.run(300); fromFile(); return 'page away and back' },
+    // The plugin is closed and opened again (by this person or a teammate): the targets stay and are picked up.
+    reopen: async () => {
+      await W.run(ri(0, 400)); A.close(); await W.run(ri(0, 2000)); generation++; A = W.addPlugin('A'); await A.send('init') // the same person opening it again; await W.run(300)
+      fromFile()
+      return 'close and reopen the plugin'
+    },
     wait: async () => { const ms = pick([0, 5, 30, 61, 200, 900, 1600, 4200]); await W.run(ms); return `wait ${ms}` },
   }
-  const weights = { move: 8, resize: 4, rename: 3, toggle: 3, del: 2, reparent: 4, dup: 2, reaction: 2, layout: 2, mode: 4, rotate: 1, select: 6, show: 5, size: 2, mark: 3, apply: 2, remove: 2, undoRect: 2, undoOverlay: 1, page: 1, wait: 10 }
+  const weights = { move: 8, resize: 4, rename: 3, toggle: 3, del: 2, reparent: 4, dup: 2, reaction: 2, layout: 2, mode: 4, rotate: 1, select: 6, show: 5, size: 2, mark: 3, apply: 2, remove: 2, reopen: 1, undoRect: 2, undoOverlay: 1, page: 1, wait: 10 }
   const bag = []; for (const k of Object.keys(weights)) for (let i = 0; i < weights[k]; i++) bag.push(k)
   const problems = []
   if (rnd() < 0.85) {
