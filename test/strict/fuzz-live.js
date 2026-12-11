@@ -78,10 +78,10 @@ async function one(seed) {
       const before = A.posted.length
       A.raw({ type: 'tt:apply' })
       // Add's own answer, not a live refresh that happened to be running at the same time.
-      const isAnswer = (m) => (m.type === 'tt:state' && /containers? added|Select a frame first/.test(m.message || '')) || m.type === 'tt:error'
+      const isAnswer = (m) => (m.type === 'tt:state' && /containers? added|Select a frame first/.test(m.log || m.message || '')) || m.type === 'tt:error'
       for (let k = 0; k < 60 && !A.posted.slice(before).some(isAnswer); k++) await W.run(100)
       const answer = A.posted.slice(before).find(isAnswer)
-      if (answer && /skipped: inside a component instance\. Add/.test(answer.message || '')) {
+      if (answer && /skipped: inside a component instance\. Add/.test(answer.log || answer.message || '')) {
         const live = (pinned || []).filter((n) => !n.removed && pageOf(n) === W.page)
         const roots = (sel.length ? sel : live).filter((n) => !n.removed)
         // Shown already when it, or a frame around it, is shown (the same test as Show).

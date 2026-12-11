@@ -1217,14 +1217,27 @@ async function loadNoteFonts(): Promise<boolean> {
   return false
 }
 
-/** The instance a locked layer is part of: its main component is where the container has to go. */
+/**
+ * The instance a locked layer is part of, as the designer sees it: the outermost one (HeaderNative, not
+ * the PrimaryNav or icon button inside it). One note for it covers everything locked inside. Content the
+ * designer dropped into a slot is their own, so the search stops at a slot.
+ */
 function lockingInstance(node: BaseNode): SceneNode | null {
-  try {
-    for (let p = node.parent; p; p = p.parent) if (p.type === 'INSTANCE') return p
-  } catch (e) {
-    // deleted meanwhile
+  const outermost = (throughSlots: boolean): SceneNode | null => {
+    let found: SceneNode | null = null
+    for (let p = node.parent; p && p.type !== 'PAGE' && p.type !== 'DOCUMENT'; p = p.parent) {
+      if (isSlot(p) && !throughSlots) break
+      if (p.type === 'INSTANCE') found = p
+    }
+    return found
   }
-  return null
+  try {
+    // Nothing locked it before a slot: Figma refused a change in the slot of a nested instance.
+    // The note then goes to the outermost instance around that slot.
+    return outermost(false) || outermost(true)
+  } catch (e) {
+    return null // deleted meanwhile
+  }
 }
 
 /** True when one layer is the other or sits inside it, either way round. */
@@ -1335,8 +1348,6 @@ function newNote(frame: FrameNode, fonts: { regular: FontName; bold: FontName })
   text.fontSize = NOTE.size
   text.lineHeight = { unit: 'PIXELS', value: NOTE.lineHeight }
   text.fills = [{ type: 'SOLID', color: NOTE.text }]
-  text.textAutoResize = 'HEIGHT'
-  text.layoutSizingHorizontal = 'FILL'
   ownIds.add(box.id)
   ownIds.add(text.id)
   return { box, text, lines: [], arrows: [], sig: '', textSig: '' }
@@ -1346,6 +1357,10 @@ function newNote(frame: FrameNode, fonts: { regular: FontName; bold: FontName })
 function writeNoteText(text: TextNode, n: Note, fonts: { regular: FontName; bold: FontName }): void {
   const full = `${NOTE_LEAD}${n.component}.`
   text.characters = full
+  // A fixed width, the note's inside width, with the height following the text. ("Fill container" is not
+  // relied on: a new text layer can keep its own tiny width, which wraps the text one letter per line.)
+  text.resize(NOTE.width - 2 * NOTE.padding, Math.max(1, text.height))
+  text.textAutoResize = 'HEIGHT'
   text.setRangeFontName(0, full.length, fonts.regular)
   text.setRangeTextDecoration(0, full.length, 'NONE')
   text.setRangeHyperlink(0, full.length, null)
@@ -1884,12 +1899,24 @@ async function removeContainers(roots: readonly SceneNode[]): Promise<RemoveResu
 // Marking
 // ---------------------------------------------------------------------------
 
-async function markSelection(value: 'yes' | 'no' | '', wholeComponent: boolean): Promise<string> {
+/**
+ * What an action has to say. `shown` goes in the panel: only something the designer has to act on, or a
+ * problem. `log` is the full result (what was done, what was skipped): kept out of the panel, as the designer
+ * asked, but still sent with the state for anyone looking at the plugin's messages.
+ */
+interface Said {
+  shown: string
+  log: string
+}
+const problem = (text: string): Said => ({ shown: text, log: text })
+const done = (log: string, problems: readonly string[] = []): Said => ({ shown: problems.join(' '), log: [log].concat(problems).join(' ') })
+
+async function markSelection(value: 'yes' | 'no' | '', wholeComponent: boolean): Promise<Said> {
   const picked = currentSelection()
-  if (!picked.length) return 'Select a layer first.'
+  if (!picked.length) return problem('Select a layer first.')
   // A touch-target container is the plugin's own frame, not a layer of the design.
   const sel = picked.filter((n) => !isWrapper(n))
-  if (!sel.length) return picked.length === 1 ? 'That is a touch-target container. Select the layer inside it.' : 'Those are touch-target containers. Select the layers inside them.'
+  if (!sel.length) return problem(picked.length === 1 ? 'That is a touch-target container. Select the layer inside it.' : 'Those are touch-target containers. Select the layers inside them.')
 
   if (wholeComponent) {
     // Remember the choice for the component itself, so every copy in this file follows it.
@@ -1902,37 +1929,38 @@ async function markSelection(value: 'yes' | 'no' | '', wholeComponent: boolean):
       else delete componentMarks[c.key]
       if (names.indexOf(c.name) < 0) names.push(c.name)
     }
-    if (!names.length) return sel.length === 1 ? 'The selected layer is not a component.' : 'None of the selected layers is a component.'
+    if (!names.length) return problem(sel.length === 1 ? 'The selected layer is not a component.' : 'None of the selected layers is a component.')
     writeData(figma.root, KEY_COMPONENTS, JSON.stringify(componentMarks))
     componentMarksRaw = ''
     loadComponentMarks()
     const which = `every "${names.join('", "')}" in this file`
-    if (value === 'yes') return `Touch target on for ${which}.`
-    if (value === 'no') return `Touch target off for ${which}.`
-    return `Back to auto for ${which}.`
+    if (value === 'yes') return done(`Touch target on for ${which}.`)
+    if (value === 'no') return done(`Touch target off for ${which}.`)
+    return done(`Back to auto for ${which}.`)
   }
 
-  let done = 0
+  let changedCount = 0
   for (const n of sel) {
     try {
       writeData(n, KEY_MARK, value)
-      done++
+      changedCount++
     } catch (e) {
       // Counted below.
     }
   }
-  const refused = sel.length - done
-  if (!done) return 'Figma did not allow that change.'
-  const which = `${done} layer${done === 1 ? '' : 's'}`
-  let tail = refused ? ` ${refused} could not be changed.` : ''
+  const refused = sel.length - changedCount
+  if (!changedCount) return problem('Figma did not allow that change.')
+  const which = `${changedCount} layer${changedCount === 1 ? '' : 's'}`
+  const issues: string[] = []
+  if (refused) issues.push(`${refused} could not be changed.`)
   if (value === 'yes') {
     // A line, or anything else with no width or height, has no area to draw a target around.
     const flat = sel.filter((n) => !(n.width > 0 && n.height > 0)).length
-    if (flat) tail += ` ${flat} ${flat === 1 ? 'has' : 'have'} no width or height, so no target can be drawn for ${flat === 1 ? 'it' : 'them'}.`
+    if (flat) issues.push(`${flat} ${flat === 1 ? 'has' : 'have'} no width or height, so no target can be drawn for ${flat === 1 ? 'it' : 'them'}.`)
   }
-  if (value === 'yes') return `Touch target on for ${which}.${tail}`
-  if (value === 'no') return `Touch target off for ${which}.${tail}`
-  return `Back to auto for ${which}.${tail}`
+  if (value === 'yes') return done(`Touch target on for ${which}.`, issues)
+  if (value === 'no') return done(`Touch target off for ${which}.`, issues)
+  return done(`Back to auto for ${which}.`, issues)
 }
 
 // ---------------------------------------------------------------------------
@@ -2016,42 +2044,40 @@ async function sizeRoots(): Promise<SceneNode[]> {
   return livePinned()
 }
 
-async function setPlatform(value: Platform | ''): Promise<string> {
+async function setPlatform(value: Platform | ''): Promise<Said> {
   const targets = await sizeRoots()
-  if (!targets.length) return 'Select a frame first.'
-  let done = 0
+  if (!targets.length) return problem('Select a frame first.')
+  let changedCount = 0
   const changed: SceneNode[] = []
   for (const n of targets) {
     try {
       writeData(n, KEY_PLATFORM, value)
       changed.push(n)
-      done++
+      changedCount++
     } catch (e) {
       // Counted below.
     }
   }
-  if (!done) return 'Figma did not allow that change.'
-  const refused = targets.length - done
+  if (!changedCount) return problem('Figma did not allow that change.')
+  const refused = targets.length - changedCount
   const sync = syncContainers(changed)
-  let tail = sync.changed ? ` ${sync.changed} container${sync.changed === 1 ? '' : 's'} resized.` : ''
-  if (sync.stuck) tail += ` ${sync.stuck} container${sync.stuck === 1 ? '' : 's'} could not be resized: auto layout was removed from ${sync.stuck === 1 ? 'it' : 'them'}.`
-  if (refused) tail += ` ${refused} selected layer${refused === 1 ? '' : 's'} could not be changed.`
+  const resized = sync.changed ? ` ${sync.changed} container${sync.changed === 1 ? '' : 's'} resized.` : ''
+  const issues: string[] = []
+  if (sync.stuck) issues.push(`${sync.stuck} container${sync.stuck === 1 ? '' : 's'} could not be resized: auto layout was removed from ${sync.stuck === 1 ? 'it' : 'them'}.`)
+  if (refused) issues.push(`${refused} selected layer${refused === 1 ? '' : 's'} could not be changed.`)
   const where = namesOf(changed)
   const one = changed.length === 1
   if (!value) {
     const follows = inheritedPlatform(changed[0]) === 'ios' ? 'iOS' : 'Android'
-    return `${where} now ${one ? 'follows what is around it' : 'follow what is around them'}: ${follows}.${tail}`
+    return done(`${where} now ${one ? 'follows what is around it' : 'follow what is around them'}: ${follows}.${resized}`, issues)
   }
   const holdsLayers = changed.some((n) => 'children' in n && n.children.length > 0)
   const first = `${where} now ${one ? 'uses' : 'use'} ${value === 'ios' ? 'iOS' : 'Android'} targets (${SIZES[value]}).`
   // True whatever is nested inside: a layer further down with its own pick keeps it.
-  return `${first}${holdsLayers ? ' Layers inside follow, unless they have their own pick.' : ''}${tail}`
+  return done(`${first}${holdsLayers ? ' Layers inside follow, unless they have their own pick.' : ''}${resized}`, issues)
 }
 
 const join = (a: string | undefined, b: string) => (a ? `${a} ${b}` : b)
-/** Components the next message links to: the designer can open one to add its containers there. */
-let nextLinks: { id: string; name: string }[] = []
-
 /**
  * The frames the panel's "Nothing tappable found in…" is about, while it is shown, so it is
  * cleared when something tappable appears in one of them (and not because another frame has targets).
@@ -2063,7 +2089,14 @@ let nothingIn: Set<string> | null = null
  * `mode` and `careful` say how much to look at again; a plain move uses the lightest.
  * `ifNothing` is added to the message when the scan finds nothing tappable.
  */
-async function refresh(message?: string, mode: ScanMode = 'full', careful = true, ifNothing?: string): Promise<Scan | null> {
+async function refresh(said?: string | Said, mode: ScanMode = 'full', careful = true, ifNothing?: string): Promise<Scan | null> {
+  let message = typeof said === 'object' ? said.shown : said
+  let log = typeof said === 'object' ? said.log : said
+  // What the plugin adds on its own (a frame gone, nothing tappable, Figma slow) is shown and logged.
+  const add = (text: string) => {
+    message = join(message, text)
+    log = join(log, text)
+  }
   loadComponentMarks() // re-read each time: undo or a teammate may have changed it
   // Scanning is only needed while targets are on screen. The rest of the panel is cheap.
   let s: Scan | null = null
@@ -2094,13 +2127,13 @@ async function refresh(message?: string, mode: ScanMode = 'full', careful = true
         cache = null
         epoch++
         removeOverlay(true)
-        message = join(message, count === 1 ? 'That frame is gone, so its targets were hidden.' : 'Those frames are gone, so their targets were hidden.')
+        add(count === 1 ? 'That frame is gone, so its targets were hidden.' : 'Those frames are gone, so their targets were hidden.')
         s = null
       } else {
         syncOverlay(s, careful || mode !== 'fast')
         const ids = nothingIn
         if (!s.found.length && ifNothing) {
-          message = join(message, ifNothing)
+          add(ifNothing)
           nothingIn = new Set(s.roots.map((r) => r.id))
         } else if (ids && s.found.some((f) => isWithin(f.node, ids))) {
           // Something tappable has appeared since: "Nothing tappable found" is no longer true.
@@ -2113,17 +2146,15 @@ async function refresh(message?: string, mode: ScanMode = 'full', careful = true
   if (!overlayOn) nothingIn = null
   // Anything noted along the way (a slow answer from Figma, unreadable saved choices) is shown, never dropped.
   const noted = takeNotes()
-  if (noted) message = join(message, noted)
+  if (noted) add(noted)
   // A plain move changes nothing in the panel.
   if (mode === 'fast' && message === undefined) return s
-  const links = nextLinks
-  nextLinks = []
   const selected = await selectedState()
   lastLabel = selected.targets
   figma.ui.postMessage({
     type: 'tt:state',
     message: message === undefined ? null : message,
-    links,
+    log: log === undefined ? null : log,
     overlayOn,
     selected,
   })
@@ -2204,7 +2235,7 @@ async function handle(msg: { type: string; [k: string]: unknown }): Promise<void
         pinned = keep
         cache = null
         epoch++
-        await refresh(`Hidden on ${namesOf(hidden)}. Still shown on ${namesOf(keep)}.`)
+        await refresh(done(`Hidden on ${namesOf(hidden)}. Still shown on ${namesOf(keep)}.`))
         break
       }
       if (!sel.length) {
@@ -2243,24 +2274,6 @@ async function handle(msg: { type: string; [k: string]: unknown }): Promise<void
       }
       break
     }
-    case 'tt:goto': {
-      // Opens a main component named in a message, so its containers can be added there.
-      const id = typeof msg.id === 'string' ? msg.id : ''
-      const node = id ? await figma.getNodeByIdAsync(id) : null
-      if (!node || isGone(node) || (node.type !== 'COMPONENT' && node.type !== 'COMPONENT_SET')) {
-        await refresh('That component is no longer in this file.')
-        break
-      }
-      let page: BaseNode | null = node
-      while (page && page.type !== 'PAGE') page = page.parent
-      const otherPage = !!page && page.type === 'PAGE' && page !== figma.currentPage
-      const wereShown = overlayOn
-      if (otherPage) await figma.setCurrentPageAsync(page as PageNode)
-      figma.currentPage.selection = [node]
-      figma.viewport.scrollAndZoomIntoView([node])
-      if (otherPage && wereShown) await refresh(`"${node.name}" is on page "${(page as PageNode).name}". Switching page hid the targets and notes; show them again when you go back.`)
-      break
-    }
     case 'tt:apply': {
       const roots = await actionRoots()
       if (!roots.length) {
@@ -2282,8 +2295,9 @@ async function handle(msg: { type: string; [k: string]: unknown }): Promise<void
       const parts = [`${n(r.wrapped, 'container', 'containers')} added in ${where}.`]
       if (r.already) parts.push(`${n(r.already, 'layer', 'layers')} already had one.`)
       if (sync.changed) parts.push(`${sync.changed} resized.`)
-      if (sync.stuck) parts.push(`${sync.stuck} could not be resized: auto layout was removed from ${sync.stuck === 1 ? 'it' : 'them'}.`)
-      if (r.sizingLost) parts.push(`${n(r.sizingLost, 'layer', 'layers')} could not keep ${r.sizingLost === 1 ? 'its' : 'their'} fill or hug setting.`)
+      const issues: string[] = []
+      if (sync.stuck) issues.push(`${sync.stuck} could not be resized: auto layout was removed from ${sync.stuck === 1 ? 'it' : 'them'}.`)
+      if (r.sizingLost) issues.push(`${n(r.sizingLost, 'layer', 'layers')} could not keep ${r.sizingLost === 1 ? 'its' : 'their'} fill or hug setting.`)
       // The notes for these frames are replaced by what this Add found.
       const live = roots.filter((x) => !isGone(x))
       instanceNotes = instanceNotes.filter((n) => !n.owners.some((o) => !isGone(o) && live.some((x) => related(x, o))))
@@ -2293,9 +2307,8 @@ async function handle(msg: { type: string; [k: string]: unknown }): Promise<void
         const names = fresh.map((n) => n.component).filter((x, i, a) => a.indexOf(x) === i)
         const where = names.length ? ` Add ${r.insideInstance === 1 ? 'it' : 'them'} in the main component${names.length > 1 ? 's' : ''}: ${names.join(', ')}.` : ''
         parts.push(`${r.insideInstance} skipped: inside a component instance.${where}`)
-        nextLinks = fresh.filter((n) => n.localId).map((n) => ({ id: n.localId, name: n.component })).filter((x, i, a) => a.findIndex((y) => y.id === x.id) === i)
         if (fresh.length) {
-          if (!(await loadNoteFonts())) parts.push('The notes could not be drawn: no font could be loaded.')
+          if (!(await loadNoteFonts())) issues.push('The notes could not be drawn: no font could be loaded.')
           else {
             instanceNotes = instanceNotes.concat(fresh)
             // The notes are drawn with the targets: show the targets on these frames too, if they are not
@@ -2315,9 +2328,9 @@ async function handle(msg: { type: string; [k: string]: unknown }): Promise<void
       }
       if (r.notPossible) parts.push(`${r.notPossible} skipped: rotated or flipped, in a grid, or part of a main component.`)
       if (r.noRoom) parts.push(`${r.noRoom} skipped: placed freely and too close to another tappable layer.`)
-      if (r.failed) parts.push(`${r.failed} could not be wrapped and ${r.failed === 1 ? 'was' : 'were'} put back${r.reason ? ` (${r.reason})` : ''}.`)
-      if (r.broken) parts.push(`${r.broken} could not be wrapped or put back${r.reason && !r.failed ? ` (${r.reason})` : ''}. Use Figma's undo (Cmd or Ctrl + Z) to restore ${r.broken === 1 ? 'it' : 'them'}; that undoes this whole Add.`)
-      await refresh(parts.join(' '))
+      if (r.failed) issues.push(`${r.failed} could not be wrapped and ${r.failed === 1 ? 'was' : 'were'} put back${r.reason ? ` (${r.reason})` : ''}.`)
+      if (r.broken) issues.push(`${r.broken} could not be wrapped or put back${r.reason && !r.failed ? ` (${r.reason})` : ''}. Use Figma's undo (Cmd or Ctrl + Z) to restore ${r.broken === 1 ? 'it' : 'them'}; that undoes this whole Add.`)
+      await refresh(done(parts.join(' '), issues))
       // Drawing the targets and notes is its own undo step: the first undo after Add reaches the Add itself
       // only if this drawing is closed off from it. (The plugin draws them again if they are undone.)
       figma.commitUndo()
@@ -2337,14 +2350,16 @@ async function handle(msg: { type: string; [k: string]: unknown }): Promise<void
       } finally {
         figma.commitUndo()
       }
-      const done = r.removed + r.notRestored
-      const parts = [`${done} container${done === 1 ? '' : 's'} removed from ${where}.`]
-      if (r.notRestored) parts.push(`${r.notRestored} layer${r.notRestored === 1 ? '' : 's'} could not get ${r.notRestored === 1 ? 'its' : 'their'} old size setting or position back${r.reason ? ` (${r.reason})` : ''}.`)
+      const removedCount = r.removed + r.notRestored
+      const parts = [`${removedCount} container${removedCount === 1 ? '' : 's'} removed from ${where}.`]
+      const issues: string[] = []
+      if (r.notRestored) issues.push(`${r.notRestored} layer${r.notRestored === 1 ? '' : 's'} could not get ${r.notRestored === 1 ? 'its' : 'their'} old size setting or position back${r.reason ? ` (${r.reason})` : ''}.`)
       if (r.empty) parts.push(`${r.empty} empty container${r.empty === 1 ? '' : 's'} cleared.`)
       if (r.kept) parts.push(`${r.kept} kept: ${r.kept === 1 ? 'it holds' : 'they hold'} more than one layer now.`)
-      if (r.insideInstance) parts.push(`${r.insideInstance} skipped: inside a component instance. Remove ${r.insideInstance === 1 ? 'it' : 'them'} in the main component.`)
-      if (r.failed) parts.push(`${r.failed} could not be removed${r.reason ? ` (${r.reason})` : ''}.`)
-      await refresh(parts.join(' '))
+      // Nothing on the canvas says this one: the designer has to go to the main component, so it is shown.
+      if (r.insideInstance) issues.push(`${r.insideInstance} container${r.insideInstance === 1 ? ' is' : 's are'} inside a component instance. Remove ${r.insideInstance === 1 ? 'it' : 'them'} in the main component.`)
+      if (r.failed) issues.push(`${r.failed} could not be removed${r.reason ? ` (${r.reason})` : ''}.`)
+      await refresh(done(parts.join(' '), issues))
       break
     }
     case 'tt:mark': {

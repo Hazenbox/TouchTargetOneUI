@@ -167,7 +167,7 @@ const wrappersIn = (n) => { const out = []; const walk = (x) => { if (x.getPlugi
     const shell = new W.N('FRAME', 'touch-target', { w: 44, h: 44, data: { 'tt-wrapper': '{"h":"FIXED","v":"FIXED","flow":false,"abs":false,"c":null}' } })
     W.attach(shell, button(W, 'Inner', { w: 20, h: 20, x: 12, y: 12 })); W.attach(inst, shell); S.screen.appendChild(inst)
     await A.select([inst]); await A.send('remove')
-    report('Remove on a container inside an instance: skipped with the reason', /1 skipped: inside a component instance\. Remove it in the main component\./.test(A.message()) && health(W, A, 'instance shell'), A.message())
+    report('Remove on a container inside an instance: skipped with the reason', /1 container is inside a component instance\. Remove it in the main component\./.test(A.shown()) && health(W, A, 'instance shell'), A.message())
   }
 
   // 11. Figma never answers when asked for a component: the plugin waits once, says so, and carries on.

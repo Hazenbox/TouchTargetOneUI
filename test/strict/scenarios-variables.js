@@ -399,7 +399,7 @@ async function fresh(o = {}, lib = {}) {
     W.setTT(wrapper, 'wrapper', '{"h":"FIXED","v":"FIXED","flow":false,"abs":false,"c":null}')
     W.attach(S.start, wrapper); W.attach(wrapper, S.slotted)
     const A = W.addPlugin('A'); await A.send('init'); await A.select([S.screen]); await A.send('remove'); await W.run(1000)
-    report('Remove where Figma keeps a nested slot closed: "inside a component instance", not "could not be removed"', /1 skipped: inside a component instance/.test(A.message()) && !/could not be removed/.test(A.message()) && S.slotted.parent === wrapper && health(W, A, 'closed slot remove'), A.message())
+    report('Remove where Figma keeps a nested slot closed: "inside a component instance", not "could not be removed"', /1 container is inside a component instance/.test(A.shown()) && !/could not be removed/.test(A.message()) && S.slotted.parent === wrapper && health(W, A, 'closed slot remove'), A.message())
   }
   {
     // opening a page moves what an earlier version stored, without the designer touching anything

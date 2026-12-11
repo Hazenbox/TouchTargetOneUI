@@ -61,8 +61,7 @@ function world(o = {}) {
     report('the note sits beside the screen (right side, the header row is on the right), level with the instance, not over the design', nb.x === sb.x + sb.w + 48 && !overlaps(nb, sb) && Math.abs(nb.y + nb.h / 2 - (hb.y + hb.h / 2)) < 0.01, { note: nb, screen: sb })
     report('the note uses the warning look: light peach background, dark text, 283 wide', notes[0].fills[0].color.r === 1 && Math.round(notes[0].fills[0].color.g * 255) === 0xe5 && nb.w === 283 && Math.round(t.fills[0].color.r * 255) === 0x1c, { fill: notes[0].fills[0].color, w: nb.w })
     report('a connector and an arrow are drawn with it', vectors(W).length === 2 && vectors(W).every((v) => v.vectorPaths && /^M /.test(v.vectorPaths[0].data)), vectors(W).map((v) => v.vectorPaths))
-    const st = A.state()
-    report('the message offers to open PrimaryNav', Array.isArray(st.links) && st.links.length === 1 && st.links[0].id === nav.id && st.links[0].name === 'PrimaryNav', st.links)
+    report('the panel itself shows nothing for this Add (the note on the canvas says it)', A.shown() === '', A.shown())
     report('no errors', health(W, A, 'note basic'))
     // Live: the note follows its instance
     W.user(() => { header.y = 300 }); await W.run(3000)
@@ -71,10 +70,6 @@ function world(o = {}) {
     // Selecting the note's own text is selecting nothing of the design
     await A.select([textOf(noteFrames(W)[0])])
     report('the note text selected: the button still says Hide (the note is not part of the design)', A.selected().targets === 'hide', A.selected().targets)
-    // Open the component: it is on another page
-    A.raw({ type: 'tt:goto', id: nav.id }); await W.run(2000)
-    report('Open PrimaryNav: goes to its page, selects it and zooms to it', A.selection().length === 1 && A.selection()[0].id === nav.id && (A.zoomedTo || []).includes(nav.id), { sel: A.selection().map((n) => n.name), zoomed: A.zoomedTo })
-    report('...and leaving the page hides the targets and the notes, as any page change does', W.overlays(W.page).length === 0 && health(W, A, 'goto'), W.overlays(W.page).length)
   }
   {
     // A library component: named, not linked
@@ -85,7 +80,7 @@ function world(o = {}) {
     const notes = noteFrames(W)
     const t = notes[0] && textOf(notes[0])
     report('a copy of a library component: the note names its component set ("Toolbar")', notes.length === 1 && t.characters === LEAD + 'Toolbar.', t && t.characters)
-    report('...without a link (Figma gives plugins no way into another file), and the message offers none', !((t._misc.ranges || []).some((r) => r.link)) && !(A.state().links || []).length && /main component: Toolbar\./.test(msg), { msg, links: A.state().links })
+    report('...without a link (Figma gives plugins no way into another file)', !((t._misc.ranges || []).some((r) => r.link)) && /main component: Toolbar\./.test(msg), msg)
     report('targets were not shown before: Add shows them now, with the note, and the button says Hide', A.state().overlayOn && A.selected().targets === 'hide', A.selected().targets)
     const nb = box(notes[0]), sb = box(screen)
     report('the toolbar is on the left half: its note goes on the left side of the screen', nb.x + nb.w === sb.x - 48 && !overlaps(nb, sb), { note: nb, screen: sb })
@@ -195,12 +190,63 @@ function world(o = {}) {
     report('no font can be loaded: the message says the notes could not be drawn, and targets stay off', /notes could not be drawn/.test(A.message()) && !A.state().overlayOn && W.overlays().length === 0 && health(W, A, 'nofont'), A.message())
   }
   {
-    // Review 5: opening a component on another page says what happened to the targets
-    const { W, A, nav, screen, row } = world()
+    // The note's text has the note's inside width: never one letter per line
+    const { W, A, row, screen } = world()
     await A.send('init'); await A.select([screen]); await A.send('overlay')
     await A.select([row]); await A.send('apply'); await W.run(2000)
-    A.raw({ type: 'tt:goto', id: nav.id }); await W.run(2000)
-    report('Open on another page: the panel says the page changed and the targets were hidden', /is on page "Page 2"\. Switching page hid the targets/.test(A.message()), A.message())
+    const note = noteFrames(W)[0], text = textOf(note)
+    report('the note text is 259 wide (283 minus the padding) and the note is two lines high, not a tall strip', text.width === 259 && note.height <= 2 * 16 + 24 + 0.01 && note.height >= 16 + 24, { textWidth: text.width, noteHeight: note.height })
+  }
+  {
+    // One note for the outermost instance only: HeaderNative, not the PrimaryNav, icon buttons or avatar inside it
+    const W = makeWorld()
+    const screen = new W.N('FRAME', 'Home', { w: 390, h: 844, x: 1000, y: 0 }); W.page.appendChild(screen)
+    const headerMain = new W.N('COMPONENT', 'HeaderNative', { w: 390, h: 100 }); W.attach(W.page2, headerMain)
+    const header = new W.N('INSTANCE', 'HeaderNative', { w: 390, h: 100, x: 0, y: 0, main: headerMain })
+    const nav = new W.N('INSTANCE', 'PrimaryNav', { w: 390, h: 56, x: 0, y: 44, main: { key: 'k-pn', name: '.HeaderNative.PrimaryNav', parent: null, remote: true, id: 'lib:pn', removed: false } })
+    const row = new W.N('FRAME', 'Row 1', { w: 200, h: 40, x: 180, y: 8 })
+    const slotBtn = new W.N('INSTANCE', 'Slot/size8/IconButtonLowContainedCondenced', { w: 32, h: 32, x: 0, y: 4, main: { key: 'k-sb', name: 'Slot/size8/IconButtonLowContainedCondenced', parent: null, remote: true, id: 'lib:sb', removed: false } })
+    W.attach(slotBtn, button(W, 'IconButton', { w: 24, h: 24, x: 4, y: 4 }))
+    const avatar = new W.N('INSTANCE', 'Avatar', { w: 32, h: 32, x: 120, y: 4, main: { key: 'k-av', name: '.DNA/AvatarAsset', parent: null, remote: true, id: 'lib:av', removed: false } })
+    W.attach(avatar, button(W, 'Image', { w: 28, h: 28, x: 2, y: 2 }))
+    W.attach(row, slotBtn); W.attach(row, button(W, 'Search', { w: 24, h: 24, x: 60, y: 8 })); W.attach(row, avatar)
+    W.attach(nav, row); W.attach(header, nav); screen.appendChild(header)
+    const A = W.addPlugin('A'); await A.send('init'); await A.select([header]); await A.send('apply'); await W.run(2000)
+    const notes = noteFrames(W)
+    report('Add on HeaderNative: one note, for HeaderNative itself, not for the instances nested inside it', notes.length === 1 && notes[0].name === 'Touch target note · HeaderNative' && textOf(notes[0]).characters === LEAD + 'HeaderNative.', notes.map((n) => n.name))
+    report('...the log names only HeaderNative, and the panel shows nothing', /Add them in the main component: HeaderNative\./.test(A.message()) && A.shown() === '' && health(W, A, 'outermost'), { log: A.message(), shown: A.shown() })
+    // A button dropped into a slot of an instance is the designer's own: if a layer inside it is locked, the note is for the instance in the slot
+    const W2 = makeWorld()
+    const s2 = new W2.N('FRAME', 'Home', { w: 390, h: 844, x: 1000, y: 0 }); W2.page.appendChild(s2)
+    const sheet = new W2.N('INSTANCE', 'BottomSheet', { w: 390, h: 300, x: 0, y: 500, main: { key: 'k-bs', name: 'BottomSheet', parent: null, remote: true, id: 'lib:bs', removed: false } })
+    const slot = new W2.N('SLOT', 'content', { w: 390, h: 200, x: 0, y: 50 })
+    const card = new W2.N('INSTANCE', 'Card', { w: 300, h: 100, x: 20, y: 20, main: { key: 'k-card', name: 'Card', parent: null, remote: true, id: 'lib:card', removed: false } })
+    W2.attach(card, button(W2, 'Close', { w: 20, h: 20, x: 270, y: 10 }))
+    W2.attach(slot, card); W2.attach(sheet, slot); s2.appendChild(sheet)
+    const A2 = W2.addPlugin('A'); await A2.send('init'); await A2.select([s2]); await A2.send('apply'); await W2.run(2000)
+    report('a card dropped into a bottom sheet\'s slot: the note is for the card (the designer\'s own), not the sheet', noteFrames(W2).length === 1 && noteFrames(W2)[0].name === 'Touch target note · Card' && health(W2, A2, 'slot owner'), noteFrames(W2).map((n) => n.name))
+  }
+  {
+    // Review: a free button in the slot of an instance nested in another instance, which Figma keeps closed
+    const W = makeWorld({ nestedSlotsLocked: true })
+    const screen = new W.N('FRAME', 'Home', { w: 390, h: 844, x: 1000, y: 0 }); W.page.appendChild(screen)
+    const outer = new W.N('INSTANCE', 'Page header', { w: 390, h: 120, x: 0, y: 0, main: { key: 'k-ph', name: 'Page header', parent: null, remote: true, id: 'lib:ph', removed: false } })
+    const inner = new W.N('INSTANCE', 'Toolbar', { w: 390, h: 56, x: 0, y: 40, main: { key: 'k-tb2', name: 'Toolbar', parent: null, remote: true, id: 'lib:tb2', removed: false } })
+    const slot = new W.N('SLOT', 'end', { w: 120, h: 56, x: 270, y: 0 })
+    W.attach(slot, button(W, 'Bell', { w: 24, h: 24, x: 10, y: 16 })); W.attach(inner, slot); W.attach(outer, inner); screen.appendChild(outer)
+    const A = W.addPlugin('A'); await A.send('init'); await A.select([screen]); await A.send('apply'); await W.run(2000)
+    report('a button Figma refuses to wrap in a nested slot: a note is drawn, for the outermost instance', noteFrames(W).length === 1 && noteFrames(W)[0].name === 'Touch target note · Page header' && health(W, A, 'nested slot note'), { notes: noteFrames(W).map((n) => n.name), log: A.message() })
+  }
+  {
+    // Review: Remove on containers inside an instance cannot do anything: the panel says so
+    const W = makeWorld()
+    const comp = new W.N('COMPONENT', 'Card', { w: 200, h: 80, x: 0, y: 0 }); W.attach(W.page2, comp)
+    const screen = new W.N('FRAME', 'Home', { w: 390, h: 844, x: 1000, y: 0 }); W.page.appendChild(screen)
+    const inst = new W.N('INSTANCE', 'Card', { w: 200, h: 80, x: 20, y: 20, main: comp })
+    const wrap = new W.N('FRAME', 'touch-target', { w: 44, h: 44, x: 10, y: 10, layout: 'HORIZONTAL' }); W.setTT(wrap, 'wrapper', '{"h":"FIXED","v":"FIXED","flow":false,"abs":false,"c":null}')
+    W.attach(wrap, button(W, 'Close', { w: 20, h: 20 })); W.attach(inst, wrap); screen.appendChild(inst)
+    const A = W.addPlugin('A'); await A.send('init'); await A.select([screen]); await A.send('remove'); await W.run(1000)
+    report('Remove where the containers are inside an instance: the panel says to remove them in the main component', /1 container is inside a component instance\. Remove it in the main component\./.test(A.shown()) && health(W, A, 'remove in instance'), A.shown())
   }
   summary()
 })().catch((e) => { console.log('ISSUE scenario file crashed -> ' + (e && e.stack || e)); summary() })

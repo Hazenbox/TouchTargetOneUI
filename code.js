@@ -1136,11 +1136,19 @@
     return false;
   }
   function lockingInstance(node) {
+    const outermost2 = (throughSlots) => {
+      let found = null;
+      for (let p = node.parent; p && p.type !== "PAGE" && p.type !== "DOCUMENT"; p = p.parent) {
+        if (isSlot(p) && !throughSlots) break;
+        if (p.type === "INSTANCE") found = p;
+      }
+      return found;
+    };
     try {
-      for (let p = node.parent; p; p = p.parent) if (p.type === "INSTANCE") return p;
+      return outermost2(false) || outermost2(true);
     } catch (e) {
+      return null;
     }
-    return null;
   }
   function related(a, b) {
     return isWithin(a, /* @__PURE__ */ new Set([b.id])) || isWithin(b, /* @__PURE__ */ new Set([a.id]));
@@ -1237,8 +1245,6 @@
     text.fontSize = NOTE.size;
     text.lineHeight = { unit: "PIXELS", value: NOTE.lineHeight };
     text.fills = [{ type: "SOLID", color: NOTE.text }];
-    text.textAutoResize = "HEIGHT";
-    text.layoutSizingHorizontal = "FILL";
     ownIds.add(box.id);
     ownIds.add(text.id);
     return { box, text, lines: [], arrows: [], sig: "", textSig: "" };
@@ -1246,6 +1252,8 @@
   function writeNoteText(text, n, fonts) {
     const full = `${NOTE_LEAD}${n.component}.`;
     text.characters = full;
+    text.resize(NOTE.width - 2 * NOTE.padding, Math.max(1, text.height));
+    text.textAutoResize = "HEIGHT";
     text.setRangeFontName(0, full.length, fonts.regular);
     text.setRangeTextDecoration(0, full.length, "NONE");
     text.setRangeHyperlink(0, full.length, null);
@@ -1649,11 +1657,13 @@
     }
     return res;
   }
+  var problem = (text) => ({ shown: text, log: text });
+  var done = (log, problems = []) => ({ shown: problems.join(" "), log: [log].concat(problems).join(" ") });
   async function markSelection(value, wholeComponent) {
     const picked = currentSelection();
-    if (!picked.length) return "Select a layer first.";
+    if (!picked.length) return problem("Select a layer first.");
     const sel = picked.filter((n) => !isWrapper(n));
-    if (!sel.length) return picked.length === 1 ? "That is a touch-target container. Select the layer inside it." : "Those are touch-target containers. Select the layers inside them.";
+    if (!sel.length) return problem(picked.length === 1 ? "That is a touch-target container. Select the layer inside it." : "Those are touch-target containers. Select the layers inside them.");
     if (wholeComponent) {
       loadComponentMarks();
       const names = [];
@@ -1664,34 +1674,35 @@
         else delete componentMarks[c.key];
         if (names.indexOf(c.name) < 0) names.push(c.name);
       }
-      if (!names.length) return sel.length === 1 ? "The selected layer is not a component." : "None of the selected layers is a component.";
+      if (!names.length) return problem(sel.length === 1 ? "The selected layer is not a component." : "None of the selected layers is a component.");
       writeData(figma.root, KEY_COMPONENTS, JSON.stringify(componentMarks));
       componentMarksRaw = "";
       loadComponentMarks();
       const which2 = `every "${names.join('", "')}" in this file`;
-      if (value === "yes") return `Touch target on for ${which2}.`;
-      if (value === "no") return `Touch target off for ${which2}.`;
-      return `Back to auto for ${which2}.`;
+      if (value === "yes") return done(`Touch target on for ${which2}.`);
+      if (value === "no") return done(`Touch target off for ${which2}.`);
+      return done(`Back to auto for ${which2}.`);
     }
-    let done = 0;
+    let changedCount = 0;
     for (const n of sel) {
       try {
         writeData(n, KEY_MARK, value);
-        done++;
+        changedCount++;
       } catch (e) {
       }
     }
-    const refused = sel.length - done;
-    if (!done) return "Figma did not allow that change.";
-    const which = `${done} layer${done === 1 ? "" : "s"}`;
-    let tail = refused ? ` ${refused} could not be changed.` : "";
+    const refused = sel.length - changedCount;
+    if (!changedCount) return problem("Figma did not allow that change.");
+    const which = `${changedCount} layer${changedCount === 1 ? "" : "s"}`;
+    const issues = [];
+    if (refused) issues.push(`${refused} could not be changed.`);
     if (value === "yes") {
       const flat = sel.filter((n) => !(n.width > 0 && n.height > 0)).length;
-      if (flat) tail += ` ${flat} ${flat === 1 ? "has" : "have"} no width or height, so no target can be drawn for ${flat === 1 ? "it" : "them"}.`;
+      if (flat) issues.push(`${flat} ${flat === 1 ? "has" : "have"} no width or height, so no target can be drawn for ${flat === 1 ? "it" : "them"}.`);
     }
-    if (value === "yes") return `Touch target on for ${which}.${tail}`;
-    if (value === "no") return `Touch target off for ${which}.${tail}`;
-    return `Back to auto for ${which}.${tail}`;
+    if (value === "yes") return done(`Touch target on for ${which}.`, issues);
+    if (value === "no") return done(`Touch target off for ${which}.`, issues);
+    return done(`Back to auto for ${which}.`, issues);
   }
   var overlayOn = false;
   async function selectedState() {
@@ -1762,37 +1773,43 @@
   }
   async function setPlatform(value) {
     const targets = await sizeRoots();
-    if (!targets.length) return "Select a frame first.";
-    let done = 0;
+    if (!targets.length) return problem("Select a frame first.");
+    let changedCount = 0;
     const changed = [];
     for (const n of targets) {
       try {
         writeData(n, KEY_PLATFORM, value);
         changed.push(n);
-        done++;
+        changedCount++;
       } catch (e) {
       }
     }
-    if (!done) return "Figma did not allow that change.";
-    const refused = targets.length - done;
+    if (!changedCount) return problem("Figma did not allow that change.");
+    const refused = targets.length - changedCount;
     const sync = syncContainers(changed);
-    let tail = sync.changed ? ` ${sync.changed} container${sync.changed === 1 ? "" : "s"} resized.` : "";
-    if (sync.stuck) tail += ` ${sync.stuck} container${sync.stuck === 1 ? "" : "s"} could not be resized: auto layout was removed from ${sync.stuck === 1 ? "it" : "them"}.`;
-    if (refused) tail += ` ${refused} selected layer${refused === 1 ? "" : "s"} could not be changed.`;
+    const resized = sync.changed ? ` ${sync.changed} container${sync.changed === 1 ? "" : "s"} resized.` : "";
+    const issues = [];
+    if (sync.stuck) issues.push(`${sync.stuck} container${sync.stuck === 1 ? "" : "s"} could not be resized: auto layout was removed from ${sync.stuck === 1 ? "it" : "them"}.`);
+    if (refused) issues.push(`${refused} selected layer${refused === 1 ? "" : "s"} could not be changed.`);
     const where = namesOf(changed);
     const one = changed.length === 1;
     if (!value) {
       const follows = inheritedPlatform(changed[0]) === "ios" ? "iOS" : "Android";
-      return `${where} now ${one ? "follows what is around it" : "follow what is around them"}: ${follows}.${tail}`;
+      return done(`${where} now ${one ? "follows what is around it" : "follow what is around them"}: ${follows}.${resized}`, issues);
     }
     const holdsLayers = changed.some((n) => "children" in n && n.children.length > 0);
     const first = `${where} now ${one ? "uses" : "use"} ${value === "ios" ? "iOS" : "Android"} targets (${SIZES[value]}).`;
-    return `${first}${holdsLayers ? " Layers inside follow, unless they have their own pick." : ""}${tail}`;
+    return done(`${first}${holdsLayers ? " Layers inside follow, unless they have their own pick." : ""}${resized}`, issues);
   }
   var join = (a, b) => a ? `${a} ${b}` : b;
-  var nextLinks = [];
   var nothingIn = null;
-  async function refresh(message, mode = "full", careful = true, ifNothing) {
+  async function refresh(said, mode = "full", careful = true, ifNothing) {
+    let message = typeof said === "object" ? said.shown : said;
+    let log = typeof said === "object" ? said.log : said;
+    const add = (text) => {
+      message = join(message, text);
+      log = join(log, text);
+    };
     loadComponentMarks();
     let s = null;
     if (overlayOn) {
@@ -1817,13 +1834,13 @@
           cache = null;
           epoch++;
           removeOverlay(true);
-          message = join(message, count === 1 ? "That frame is gone, so its targets were hidden." : "Those frames are gone, so their targets were hidden.");
+          add(count === 1 ? "That frame is gone, so its targets were hidden." : "Those frames are gone, so their targets were hidden.");
           s = null;
         } else {
           syncOverlay(s, careful || mode !== "fast");
           const ids = nothingIn;
           if (!s.found.length && ifNothing) {
-            message = join(message, ifNothing);
+            add(ifNothing);
             nothingIn = new Set(s.roots.map((r) => r.id));
           } else if (ids && s.found.some((f) => isWithin(f.node, ids))) {
             nothingIn = null;
@@ -1834,16 +1851,14 @@
     }
     if (!overlayOn) nothingIn = null;
     const noted = takeNotes();
-    if (noted) message = join(message, noted);
+    if (noted) add(noted);
     if (mode === "fast" && message === void 0) return s;
-    const links = nextLinks;
-    nextLinks = [];
     const selected = await selectedState();
     lastLabel = selected.targets;
     figma.ui.postMessage({
       type: "tt:state",
       message: message === void 0 ? null : message,
-      links,
+      log: log === void 0 ? null : log,
       overlayOn,
       selected
     });
@@ -1920,7 +1935,7 @@
           pinned = keep;
           cache = null;
           epoch++;
-          await refresh(`Hidden on ${namesOf(hidden)}. Still shown on ${namesOf(keep)}.`);
+          await refresh(done(`Hidden on ${namesOf(hidden)}. Still shown on ${namesOf(keep)}.`));
           break;
         }
         if (!sel.length) {
@@ -1956,23 +1971,6 @@
         }
         break;
       }
-      case "tt:goto": {
-        const id = typeof msg.id === "string" ? msg.id : "";
-        const node = id ? await figma.getNodeByIdAsync(id) : null;
-        if (!node || isGone(node) || node.type !== "COMPONENT" && node.type !== "COMPONENT_SET") {
-          await refresh("That component is no longer in this file.");
-          break;
-        }
-        let page = node;
-        while (page && page.type !== "PAGE") page = page.parent;
-        const otherPage = !!page && page.type === "PAGE" && page !== figma.currentPage;
-        const wereShown = overlayOn;
-        if (otherPage) await figma.setCurrentPageAsync(page);
-        figma.currentPage.selection = [node];
-        figma.viewport.scrollAndZoomIntoView([node]);
-        if (otherPage && wereShown) await refresh(`"${node.name}" is on page "${page.name}". Switching page hid the targets and notes; show them again when you go back.`);
-        break;
-      }
       case "tt:apply": {
         const roots = await actionRoots();
         if (!roots.length) {
@@ -1993,8 +1991,9 @@
         const parts = [`${n(r.wrapped, "container", "containers")} added in ${where}.`];
         if (r.already) parts.push(`${n(r.already, "layer", "layers")} already had one.`);
         if (sync.changed) parts.push(`${sync.changed} resized.`);
-        if (sync.stuck) parts.push(`${sync.stuck} could not be resized: auto layout was removed from ${sync.stuck === 1 ? "it" : "them"}.`);
-        if (r.sizingLost) parts.push(`${n(r.sizingLost, "layer", "layers")} could not keep ${r.sizingLost === 1 ? "its" : "their"} fill or hug setting.`);
+        const issues = [];
+        if (sync.stuck) issues.push(`${sync.stuck} could not be resized: auto layout was removed from ${sync.stuck === 1 ? "it" : "them"}.`);
+        if (r.sizingLost) issues.push(`${n(r.sizingLost, "layer", "layers")} could not keep ${r.sizingLost === 1 ? "its" : "their"} fill or hug setting.`);
         const live = roots.filter((x) => !isGone(x));
         instanceNotes = instanceNotes.filter((n2) => !n2.owners.some((o) => !isGone(o) && live.some((x) => related(x, o))));
         if (r.insideInstance) {
@@ -2002,9 +2001,8 @@
           const names = fresh.map((n2) => n2.component).filter((x, i, a) => a.indexOf(x) === i);
           const where2 = names.length ? ` Add ${r.insideInstance === 1 ? "it" : "them"} in the main component${names.length > 1 ? "s" : ""}: ${names.join(", ")}.` : "";
           parts.push(`${r.insideInstance} skipped: inside a component instance.${where2}`);
-          nextLinks = fresh.filter((n2) => n2.localId).map((n2) => ({ id: n2.localId, name: n2.component })).filter((x, i, a) => a.findIndex((y) => y.id === x.id) === i);
           if (fresh.length) {
-            if (!await loadNoteFonts()) parts.push("The notes could not be drawn: no font could be loaded.");
+            if (!await loadNoteFonts()) issues.push("The notes could not be drawn: no font could be loaded.");
             else {
               instanceNotes = instanceNotes.concat(fresh);
               const shown = livePinned();
@@ -2022,9 +2020,9 @@
         }
         if (r.notPossible) parts.push(`${r.notPossible} skipped: rotated or flipped, in a grid, or part of a main component.`);
         if (r.noRoom) parts.push(`${r.noRoom} skipped: placed freely and too close to another tappable layer.`);
-        if (r.failed) parts.push(`${r.failed} could not be wrapped and ${r.failed === 1 ? "was" : "were"} put back${r.reason ? ` (${r.reason})` : ""}.`);
-        if (r.broken) parts.push(`${r.broken} could not be wrapped or put back${r.reason && !r.failed ? ` (${r.reason})` : ""}. Use Figma's undo (Cmd or Ctrl + Z) to restore ${r.broken === 1 ? "it" : "them"}; that undoes this whole Add.`);
-        await refresh(parts.join(" "));
+        if (r.failed) issues.push(`${r.failed} could not be wrapped and ${r.failed === 1 ? "was" : "were"} put back${r.reason ? ` (${r.reason})` : ""}.`);
+        if (r.broken) issues.push(`${r.broken} could not be wrapped or put back${r.reason && !r.failed ? ` (${r.reason})` : ""}. Use Figma's undo (Cmd or Ctrl + Z) to restore ${r.broken === 1 ? "it" : "them"}; that undoes this whole Add.`);
+        await refresh(done(parts.join(" "), issues));
         figma.commitUndo();
         break;
       }
@@ -2042,14 +2040,15 @@
         } finally {
           figma.commitUndo();
         }
-        const done = r.removed + r.notRestored;
-        const parts = [`${done} container${done === 1 ? "" : "s"} removed from ${where}.`];
-        if (r.notRestored) parts.push(`${r.notRestored} layer${r.notRestored === 1 ? "" : "s"} could not get ${r.notRestored === 1 ? "its" : "their"} old size setting or position back${r.reason ? ` (${r.reason})` : ""}.`);
+        const removedCount = r.removed + r.notRestored;
+        const parts = [`${removedCount} container${removedCount === 1 ? "" : "s"} removed from ${where}.`];
+        const issues = [];
+        if (r.notRestored) issues.push(`${r.notRestored} layer${r.notRestored === 1 ? "" : "s"} could not get ${r.notRestored === 1 ? "its" : "their"} old size setting or position back${r.reason ? ` (${r.reason})` : ""}.`);
         if (r.empty) parts.push(`${r.empty} empty container${r.empty === 1 ? "" : "s"} cleared.`);
         if (r.kept) parts.push(`${r.kept} kept: ${r.kept === 1 ? "it holds" : "they hold"} more than one layer now.`);
-        if (r.insideInstance) parts.push(`${r.insideInstance} skipped: inside a component instance. Remove ${r.insideInstance === 1 ? "it" : "them"} in the main component.`);
-        if (r.failed) parts.push(`${r.failed} could not be removed${r.reason ? ` (${r.reason})` : ""}.`);
-        await refresh(parts.join(" "));
+        if (r.insideInstance) issues.push(`${r.insideInstance} container${r.insideInstance === 1 ? " is" : "s are"} inside a component instance. Remove ${r.insideInstance === 1 ? "it" : "them"} in the main component.`);
+        if (r.failed) issues.push(`${r.failed} could not be removed${r.reason ? ` (${r.reason})` : ""}.`);
+        await refresh(done(parts.join(" "), issues));
         break;
       }
       case "tt:mark": {

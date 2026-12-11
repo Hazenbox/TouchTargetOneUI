@@ -81,9 +81,7 @@
   .tt .sheet p { margin: 0; color: var(--tt-muted); font-size: 11px; }
   .tt .sheet .swatch { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; vertical-align: 0; }
   @media (prefers-reduced-motion: reduce) { .tt .sheet, .tt .scrim { transition: none; } }
-  /* A component named in a message: press it to open that component. */
-  .tt .link { height: auto; padding: 0; border: 0; background: none; color: var(--tt-accent); text-decoration: underline; font-size: 11px; cursor: pointer; }
-  .tt .link:hover { background: none; }
+
 </style>
 </head>
 <body>
@@ -186,19 +184,9 @@
 
   // The message stays until the plugin replaces it, so the window does not jump on every press.
   let messageIsPrompt = false
-  function showMessage(text, isError, links) {
+  function showMessage(text, isError) {
     const m = $('ttMessage')
     m.textContent = text || ''
-    // Components named in the message, in this file: press one to open it.
-    for (const l of links || []) {
-      const b = document.createElement('button')
-      b.className = 'link'
-      b.textContent = 'Open ' + l.name
-      b.title = 'Select ' + l.name + ' in this file'
-      b.onclick = () => post('goto', { id: l.id })
-      m.appendChild(document.createTextNode(' '))
-      m.appendChild(b)
-    }
     m.className = 'message' + (isError ? ' error' : '')
     m.hidden = !text
     messageIsPrompt = !isError && /^Select a /.test(text || '')
@@ -254,7 +242,7 @@
   }
 
   function render(s) {
-    if (s.message !== null) showMessage(s.message, false, s.links)
+    if (s.message !== null) showMessage(s.message)
     renderSelected(s.selected)
   }
 

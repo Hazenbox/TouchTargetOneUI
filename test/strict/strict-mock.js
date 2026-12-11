@@ -190,7 +190,9 @@ function makeWorld(opts = {}) {
       const each = Math.max(0, (innerMain - fixed - Math.max(0, kids.length - 1) * f._itemSpacing) / fill.length)
       for (const c of fill) setGeom(c, mainKey, Math.max(each, c[mainMin] || 0), horiz ? 'width' : 'height')
     }
-    for (const c of kids) if (c[crossSizing] === 'FILL') setGeom(c, crossKey, Math.max(innerCross, c[crossMin] || 0), horiz ? 'height' : 'width')
+    // Text set to fill its auto-layout parent did not stretch in Figma (seen 2026-12-11: a note's text stayed a few
+    // pixels wide and wrapped letter by letter). The mock does the same, so code cannot rely on it for text.
+    for (const c of kids) if (c[crossSizing] === 'FILL' && c._type !== 'TEXT') setGeom(c, crossKey, Math.max(innerCross, c[crossMin] || 0), horiz ? 'height' : 'width')
     const total = kids.reduce((s, c) => s + (horiz ? gw(c) : gh(c)), 0) + Math.max(0, kids.length - 1) * f._itemSpacing
     let pos = (horiz ? f._padL : f._padT) + (f._primaryAlign === 'CENTER' ? (innerMain - total) / 2 : f._primaryAlign === 'MAX' ? innerMain - total : 0)
     for (const c of kids) {
@@ -525,6 +527,7 @@ function makeWorld(opts = {}) {
     },
     resize: (n, w, h) => {
       num(w, 'resize'); num(h, 'resize')
+      if (n._type === 'TEXT') n._misc.textAutoResize = 'NONE'
       if (w < 0.01 || h < 0.01) throw new Error('in resize: Expected width and height to be >= 0.01')
       setGeom(n, '_w', w, 'width'); setGeom(n, '_h', h, 'height')
       if (isAuto(n)) { if (n._sizingH === 'HUG') n._sizingH = 'FIXED'; if (n._sizingV === 'HUG') n._sizingV = 'FIXED' }
@@ -616,7 +619,8 @@ function makeWorld(opts = {}) {
       getNodeByIdAsync: (id) => { if (popts.getNodeHangs) return new Promise(() => {}); return later(() => { const n = byId.get(id); return n ? n._p : null }) },
       createFrame: () => mk('FRAME', 'Frame'),
       createRectangle: () => mk('RECTANGLE', 'Rectangle'),
-      createText: () => { const t = mk('TEXT', 'Text'); W_raw(t)._misc.characters = ''; return t },
+      // A new text layer is tiny and grows with its text (WIDTH_AND_HEIGHT), as in Figma: text left at that width wraps letter by letter.
+      createText: () => { const t = mk('TEXT', 'Text'); const r = W_raw(t); r._misc.characters = ''; r._misc.textAutoResize = 'WIDTH_AND_HEIGHT'; r._w = 0; r._h = 0; return t },
       createVector: () => mk('VECTOR', 'Vector'),
       listAvailableFontsAsync: () => later(() => (popts.fonts || [{ family: 'Inter', style: 'Regular' }, { family: 'Inter', style: 'Bold' }]).map((f) => ({ fontName: f }))),
       loadFontAsync: (f) => later(() => { const known = popts.fonts || [{ family: 'Inter', style: 'Regular' }, { family: 'Inter', style: 'Bold' }]; if (!known.some((k) => fontKey(k) === fontKey(f))) throw new Error(`mock: font ${fontKey(f)} not available`); loadedFonts.add(fontKey(f)) }),
@@ -677,8 +681,17 @@ function makeWorld(opts = {}) {
     P.state = () => posted.filter((m) => m.type === 'tt:state').slice(-1)[0]
     P.selected = () => posted.filter((m) => m.type === 'tt:state' || m.type === 'tt:selected').slice(-1)[0].selected
     P.errors = () => posted.filter((m) => m.type === 'tt:error').map((m) => m.message)
+    /** What the last action reported in full (its log; the panel shows only problems). */
     P.message = () => {
-      // what the panel's one message area shows, following ui.html
+      let said = ''
+      for (const m of posted) {
+        if (m.type === 'tt:state' && (m.log || m.message) !== null && (m.log || m.message) !== undefined) said = m.log || m.message
+        if (m.type === 'tt:note' || m.type === 'tt:error') said = m.message
+      }
+      return said
+    }
+    /** What the panel's one message area shows, following ui.html. */
+    P.shown = () => {
       let shown = ''
       for (const m of posted) {
         if (m.type === 'tt:state' && m.message !== null) shown = m.message
