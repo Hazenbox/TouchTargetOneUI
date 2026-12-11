@@ -1,0 +1,206 @@
+// Notes beside the screen when Add cannot put a container inside an instance:
+// "Container touch targets can't be applied to an instance. Apply on <Component>."
+const { makeWorld, button, report, summary, health } = require('./lib')
+
+const LEAD = "Container touch targets can't be applied to an instance. Apply on "
+const overlay = (W) => W.overlays()[0]
+const noteFrames = (W) => (overlay(W) ? overlay(W).children.filter((n) => n.type === 'FRAME' && n.name.indexOf('Touch target note') === 0) : [])
+const vectors = (W) => (overlay(W) ? overlay(W).children.filter((n) => n.type === 'VECTOR') : [])
+const textOf = (note) => note.children[0]
+const box = (n) => { const b = n.absoluteBoundingBox; return { x: b.x, y: b.y, w: b.width, h: b.height } }
+const overlaps = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+
+/**
+ * A phone screen whose header is a copy of a local "PrimaryNav" component: a row of three small icon
+ * buttons inside it. A second copy, of a library "Toolbar", sits lower down. One loose button is free.
+ */
+function world(o = {}) {
+  const W = makeWorld()
+  const page2 = W.page2
+  // The main component lives on another page of this file.
+  const nav = new W.N('COMPONENT', 'PrimaryNav', { w: 390, h: 56, x: 0, y: 0 })
+  W.attach(page2, nav)
+  const screen = new W.N('FRAME', 'Home', { w: 390, h: 844, x: 1000, y: 0 })
+  W.page.appendChild(screen)
+  const header = new W.N('INSTANCE', 'PrimaryNav', { w: 390, h: 56, x: 0, y: 44, main: nav })
+  const row = new W.N('FRAME', 'Row 1', { w: 120, h: 40, x: 260, y: 8 })
+  W.attach(header, row)
+  for (let i = 0; i < 3; i++) W.attach(row, button(W, 'Icon ' + i, { w: 24, h: 24, x: i * 40, y: 8 }))
+  screen.appendChild(header)
+  const set = { type: 'COMPONENT_SET', name: 'Toolbar', key: 'k-tb', parent: null }
+  const libMain = { type: 'COMPONENT', name: 'Size=Small', key: 'k-tb-s', remote: true, id: 'lib:1', parent: set, removed: false }
+  const toolbar = new W.N('INSTANCE', 'Toolbar', { w: 200, h: 40, x: 20, y: 600, main: libMain })
+  W.attach(toolbar, button(W, 'Close', { w: 20, h: 20, x: 10, y: 10 }))
+  screen.appendChild(toolbar)
+  const loose = button(W, 'Loose', { w: 24, h: 24, x: 150, y: 400 })
+  screen.appendChild(loose)
+  const A = W.addPlugin('A', o.plugin || {})
+  return { W, A, nav, screen, header, row, toolbar, loose, page2 }
+}
+
+;(async () => {
+  {
+    const { W, A, nav, screen, header, row } = world()
+    await A.send('init')
+    await A.select([screen]); await A.send('overlay')
+    await A.select([row]); await A.send('apply'); await W.run(2000)
+    const msg = A.message()
+    const notes = noteFrames(W)
+    report('Add on a row inside an instance: nothing is wrapped, and the message names the main component', /0 containers added/.test(msg) && /3 skipped: inside a component instance\. Add them in the main component: PrimaryNav\./.test(msg), msg)
+    report('one note for the instance (not one per skipped button)', notes.length === 1 && notes[0].name === 'Touch target note · PrimaryNav', notes.map((n) => n.name))
+    const t = notes[0] && textOf(notes[0])
+    const full = LEAD + 'PrimaryNav.'
+    report('the note says exactly: ' + JSON.stringify(full), !!t && t.characters === full, t && t.characters)
+    const ranges = (t && t._misc.ranges) || []
+    const s0 = LEAD.length, s1 = s0 + 'PrimaryNav'.length
+    const bold = ranges.some((r) => r.a === s0 && r.b === s1 && r.font && /Bold/.test(r.font.style))
+    const under = ranges.some((r) => r.a === s0 && r.b === s1 && r.decoration === 'UNDERLINE')
+    const link = ranges.find((r) => r.a === s0 && r.b === s1 && r.link)
+    report('the component name is bold, underlined, and links to the main component in this file', bold && under && !!link && link.link.type === 'NODE' && link.link.value === nav.id, ranges)
+    const nb = box(notes[0]), sb = box(screen), hb = box(header)
+    report('the note sits beside the screen (right side, the header row is on the right), level with the instance, not over the design', nb.x === sb.x + sb.w + 48 && !overlaps(nb, sb) && Math.abs(nb.y + nb.h / 2 - (hb.y + hb.h / 2)) < 0.01, { note: nb, screen: sb })
+    report('the note uses the warning look: light peach background, dark text, 283 wide', notes[0].fills[0].color.r === 1 && Math.round(notes[0].fills[0].color.g * 255) === 0xe5 && nb.w === 283 && Math.round(t.fills[0].color.r * 255) === 0x1c, { fill: notes[0].fills[0].color, w: nb.w })
+    report('a connector and an arrow are drawn with it', vectors(W).length === 2 && vectors(W).every((v) => v.vectorPaths && /^M /.test(v.vectorPaths[0].data)), vectors(W).map((v) => v.vectorPaths))
+    const st = A.state()
+    report('the message offers to open PrimaryNav', Array.isArray(st.links) && st.links.length === 1 && st.links[0].id === nav.id && st.links[0].name === 'PrimaryNav', st.links)
+    report('no errors', health(W, A, 'note basic'))
+    // Live: the note follows its instance
+    W.user(() => { header.y = 300 }); await W.run(3000)
+    const nb2 = box(noteFrames(W)[0]), hb2 = box(header)
+    report('the instance moves down: its note follows', Math.abs(nb2.y + nb2.h / 2 - (hb2.y + hb2.h / 2)) < 0.01, { note: nb2.y, header: hb2.y })
+    // Selecting the note's own text is selecting nothing of the design
+    await A.select([textOf(noteFrames(W)[0])])
+    report('the note text selected: the button still says Hide (the note is not part of the design)', A.selected().targets === 'hide', A.selected().targets)
+    // Open the component: it is on another page
+    A.raw({ type: 'tt:goto', id: nav.id }); await W.run(2000)
+    report('Open PrimaryNav: goes to its page, selects it and zooms to it', A.selection().length === 1 && A.selection()[0].id === nav.id && (A.zoomedTo || []).includes(nav.id), { sel: A.selection().map((n) => n.name), zoomed: A.zoomedTo })
+    report('...and leaving the page hides the targets and the notes, as any page change does', W.overlays(W.page).length === 0 && health(W, A, 'goto'), W.overlays(W.page).length)
+  }
+  {
+    // A library component: named, not linked
+    const { W, A, screen, toolbar } = world()
+    await A.send('init')
+    await A.select([toolbar]); await A.send('apply'); await W.run(2000)
+    const msg = A.message()
+    const notes = noteFrames(W)
+    const t = notes[0] && textOf(notes[0])
+    report('a copy of a library component: the note names its component set ("Toolbar")', notes.length === 1 && t.characters === LEAD + 'Toolbar.', t && t.characters)
+    report('...without a link (Figma gives plugins no way into another file), and the message offers none', !((t._misc.ranges || []).some((r) => r.link)) && !(A.state().links || []).length && /main component: Toolbar\./.test(msg), { msg, links: A.state().links })
+    report('targets were not shown before: Add shows them now, with the note, and the button says Hide', A.state().overlayOn && A.selected().targets === 'hide', A.selected().targets)
+    const nb = box(notes[0]), sb = box(screen)
+    report('the toolbar is on the left half: its note goes on the left side of the screen', nb.x + nb.w === sb.x - 48 && !overlaps(nb, sb), { note: nb, screen: sb })
+    report('no errors', health(W, A, 'library'))
+  }
+  {
+    // Two instances on the same side: two notes that never overlap; Hide, Remove and deletion take them away
+    const { W, A, screen, header, toolbar } = world()
+    toolbar.x = 180; toolbar.y = 60
+    await A.send('init')
+    await A.select([screen]); await A.send('apply'); await W.run(2000)
+    const notes = noteFrames(W)
+    report('Add on the whole screen: one note per instance (PrimaryNav, Toolbar), the loose button is wrapped', notes.length === 2 && /1 container added/.test(A.message()) && /4 skipped/.test(A.message()), { notes: notes.map((n) => n.name), msg: A.message() })
+    report('the two notes on the same side do not overlap', notes.length === 2 && !overlaps(box(notes[0]), box(notes[1])), notes.map(box))
+    W.user(() => toolbar.remove()); await W.run(3000)
+    report('an instance is deleted: its note goes, the other stays', noteFrames(W).length === 1 && noteFrames(W)[0].name === 'Touch target note · PrimaryNav', noteFrames(W).map((n) => n.name))
+    await A.select([screen]); await A.send('remove'); await W.run(2000)
+    report('Remove on the screen: the notes for it go too', noteFrames(W).length === 0 && /1 container removed/.test(A.message()), { notes: noteFrames(W).length, msg: A.message() })
+    await A.send('apply'); await W.run(2000)
+    report('Add again: the note is back', noteFrames(W).length === 1)
+    await A.select([]); await A.send('overlay'); await W.run(1000)
+    report('Hide (nothing selected): targets and notes are gone', W.overlays().length === 0 && !A.state().overlayOn)
+    await A.select([screen]); await A.send('overlay'); await W.run(1000)
+    report('Show again: targets come back, the notes do not (they belong to an Add)', noteFrames(W).length === 0 && W.rectsOf().length > 0 && health(W, A, 'lifecycle'))
+  }
+  {
+    // Undo-like damage: the note frame deleted behind the plugin's back comes back
+    const { W, A, screen, row } = world()
+    await A.send('init')
+    await A.select([screen]); await A.send('overlay')
+    await A.select([row]); await A.send('apply'); await W.run(2000)
+    W.user(() => { const o = W.overlays()[0]; o.locked = false; noteFrames(W)[0].remove() }); await W.run(4000)
+    report('a note deleted behind the plugin\'s back (undo) is drawn again', noteFrames(W).length === 1 && vectors(W).length === 2 && health(W, A, 'undo'), { notes: noteFrames(W).length, vectors: vectors(W).length })
+  }
+  {
+    // Fonts: the library's JioType when installed, else Inter
+    const jio = [{ family: 'Inter', style: 'Regular' }, { family: 'Inter', style: 'Bold' }, { family: 'JioType Var', style: 'Regular' }, { family: 'JioType Var', style: 'Bold' }]
+    const { W, A, row, screen } = world({ plugin: { fonts: jio } })
+    await A.send('init'); await A.select([screen]); await A.send('overlay')
+    await A.select([row]); await A.send('apply'); await W.run(2000)
+    const t = textOf(noteFrames(W)[0])
+    report('JioType installed: the note is set in JioType Var (12 / 16, regular, name in bold)', t._misc.fontName.family === 'JioType Var' && t._misc.fontSize === 12 && t._misc.lineHeight.value === 16 && t._misc.ranges.some((r) => r.font && r.font.family === 'JioType Var' && r.font.style === 'Bold'), t._misc)
+    const { W: W2, A: A2, row: row2, screen: s2 } = world()
+    await A2.send('init'); await A2.select([s2]); await A2.send('overlay')
+    await A2.select([row2]); await A2.send('apply'); await W2.run(2000)
+    const t2 = textOf(noteFrames(W2)[0])
+    report('JioType not installed: Inter is used, no error', t2._misc.fontName.family === 'Inter' && health(W2, A2, 'inter'), t2._misc.fontName)
+  }
+  {
+    // Nothing locked: no note, and Add does not switch targets on
+    const { W, A, loose } = world()
+    await A.send('init'); await A.select([loose]); await A.send('apply'); await W.run(2000)
+    report('Add on a free layer: wrapped, no note, targets stay as they were (off)', noteFrames(W).length === 0 && !A.state().overlayOn && /1 container added/.test(A.message()) && health(W, A, 'free'), A.message())
+  }
+  {
+    // Review 1: a frame inside the screen is shown, then Add on the whole screen: every note shows, and the screen is shown
+    const { W, A, screen, row, toolbar } = world()
+    toolbar.x = 20; toolbar.y = 600
+    await A.send('init')
+    await A.select([row]); await A.send('overlay')
+    await A.select([screen]); await A.send('apply'); await W.run(2000)
+    const names = noteFrames(W).map((n) => n.name).sort()
+    report('Show on a row, then Add on the whole screen: both notes are drawn and the screen is now shown', names.join() === ['Touch target note · PrimaryNav', 'Touch target note · Toolbar'].join() && A.selected().targets === 'hide' && health(W, A, 'review1'), { names, label: A.selected().targets })
+  }
+  {
+    // Review 2: a copy deleted while Add is running: Add still reports its result, no error
+    const { W, A, screen, toolbar } = world()
+    for (let i = 0; i < 80; i++) screen.appendChild(button(W, 'Free ' + i, { w: 20, h: 20, x: (i % 10) * 38, y: 120 + Math.floor(i / 10) * 30 }))
+    await A.send('init'); await A.select([screen])
+    A.raw({ type: 'tt:apply' })
+    // let Add get under way, then delete the toolbar copy while it is still working
+    await W.step(30)
+    W.user(() => { if (!toolbar.removed) toolbar.remove() })
+    await W.run(5000)
+    report('a copy deleted while Add is running: Add still reports what it did, with no error', /containers? added/.test(A.message()) && A.errors().length === 0 && W.uncaught.length === 0, { msg: A.message(), errors: A.errors(), uncaught: W.uncaught.map((e) => e.message) })
+  }
+  {
+    // Review 3: a neighbouring screen 80 px to the right: the note never covers it
+    const { W, A, screen, row } = world()
+    const next = new W.N('FRAME', 'Profile', { w: 390, h: 844, x: 1470, y: 0 }); W.page.appendChild(next)
+    await A.send('init'); await A.select([screen]); await A.send('overlay')
+    await A.select([row]); await A.send('apply'); await W.run(2000)
+    const nb = box(noteFrames(W)[0])
+    report('a screen 80 px to the right: the note goes to the left instead and covers neither screen', !overlaps(nb, box(next)) && !overlaps(nb, box(screen)) && nb.x + nb.w <= box(screen).x && health(W, A, 'review3'), nb)
+    const prev = new W.N('FRAME', 'Search', { w: 390, h: 844, x: 530, y: 0 }); W.user(() => W.page.appendChild(prev)); await W.run(3000)
+    const nb2 = box(noteFrames(W)[0])
+    report('...and with screens close on both sides: it goes above the screen, covering nothing', !overlaps(nb2, box(next)) && !overlaps(nb2, box(prev)) && !overlaps(nb2, box(screen)) && nb2.y + nb2.h <= box(screen).y, nb2)
+  }
+  {
+    // Review 4: 25 copies of one component: one note, at most 6 arrows, connectors apart
+    const W = makeWorld()
+    const item = new W.N('COMPONENT', 'ListItem', { w: 358, h: 56, x: 0, y: 0 }); W.attach(W.page2, item)
+    const screen = new W.N('FRAME', 'List', { w: 390, h: 1700, x: 1000, y: 0 }); W.page.appendChild(screen)
+    for (let i = 0; i < 25; i++) { const c = new W.N('INSTANCE', 'ListItem', { w: 358, h: 56, x: 16, y: 20 + i * 64, main: item }); W.attach(c, button(W, 'More', { w: 20, h: 20, x: 320, y: 18 })); screen.appendChild(c) }
+    const A = W.addPlugin('A'); await A.send('init'); await A.select([screen]); await A.send('apply'); await W.run(3000)
+    const v = vectors(W)
+    const uprights = v.map((x) => x.vectorPaths[0].data.split(/ (?=[ML])/)).filter((d) => d.length === 4).length
+    report('25 copies of ListItem: one note, arrows to the first 6 copies, and the message counts all 25', noteFrames(W).length === 1 && v.length === 12 && /25 skipped: inside a component instance\. Add them in the main component: ListItem\./.test(A.message()) && health(W, A, 'review4'), { notes: noteFrames(W).length, vectors: v.length, msg: A.message(), uprights })
+    // The upright part of each bent connector: the x of its second point, on the page.
+    const bends = v.map((x) => ({ x, pts: x.vectorPaths[0].data.split(/ (?=[ML])/) })).filter((o) => o.pts.length === 4).map((o) => Math.round((o.x.absoluteBoundingBox.x - Math.min(...o.pts.map((p) => Number(p.split(' ')[1])))+ Number(o.pts[1].split(' ')[1])) * 100) / 100)
+    report('...their bends are at different places, so the connectors can be told apart', new Set(bends).size === bends.length, bends)
+  }
+  {
+    // Review 7: no font can be loaded: no note, and Add does not switch targets on
+    const { W, A, row } = world({ plugin: { fonts: [] } })
+    await A.send('init'); await A.select([row]); await A.send('apply'); await W.run(2000)
+    report('no font can be loaded: the message says the notes could not be drawn, and targets stay off', /notes could not be drawn/.test(A.message()) && !A.state().overlayOn && W.overlays().length === 0 && health(W, A, 'nofont'), A.message())
+  }
+  {
+    // Review 5: opening a component on another page says what happened to the targets
+    const { W, A, nav, screen, row } = world()
+    await A.send('init'); await A.select([screen]); await A.send('overlay')
+    await A.select([row]); await A.send('apply'); await W.run(2000)
+    A.raw({ type: 'tt:goto', id: nav.id }); await W.run(2000)
+    report('Open on another page: the panel says the page changed and the targets were hidden', /is on page "Page 2"\. Switching page hid the targets/.test(A.message()), A.message())
+  }
+  summary()
+})().catch((e) => { console.log('ISSUE scenario file crashed -> ' + (e && e.stack || e)); summary() })

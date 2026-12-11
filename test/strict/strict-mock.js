@@ -147,7 +147,9 @@ function makeWorld(opts = {}) {
     rec(n, 'PROPERTY_CHANGE', prop)
   }
   function gw(n) { return n._type === 'GROUP' ? groupBox(n).w : n._w }
-  function gh(n) { return n._type === 'GROUP' ? groupBox(n).h : n._h }
+  // Text that grows with its content: about 6.6 px a character, lines of lineHeight.
+  function textH(n) { const lh = (n._misc.lineHeight && n._misc.lineHeight.value) || 16; const chars = String(n._misc.characters || '').length; const perLine = Math.max(1, Math.floor(n._w / 6.6)); return Math.max(1, Math.ceil(chars / perLine)) * lh }
+  function gh(n) { if (n._type === 'TEXT' && n._misc.textAutoResize === 'HEIGHT') return textH(n); return n._type === 'GROUP' ? groupBox(n).h : n._h }
   function ensureLayout() {
     if (!dirty) return
     dirty = false
@@ -313,6 +315,7 @@ function makeWorld(opts = {}) {
     }
   }
   const raw = (n) => (n && n._raw) || n
+  const W_raw = raw
 
   // Property table: get / set per public property name.
   const G = {
@@ -416,7 +419,17 @@ function makeWorld(opts = {}) {
     minWidth: (n, v) => setMin(n, '_minWidth', v, 'minWidth'),
     minHeight: (n, v) => setMin(n, '_minHeight', v, 'minHeight'),
     selection: (n, v) => { n._sel[actor.split(':')[1] || 'A'] = Array.from(v) },
+    paddingLeft: simple('_padL', 'paddingLeft', (v) => num(v, 'set_paddingLeft')),
+    paddingRight: simple('_padR', 'paddingRight', (v) => num(v, 'set_paddingRight')),
+    paddingTop: simple('_padT', 'paddingTop', (v) => num(v, 'set_paddingTop')),
+    paddingBottom: simple('_padB', 'paddingBottom', (v) => num(v, 'set_paddingBottom')),
+    // Text: the font in use must have been loaded first, as in Figma.
+    characters: (n, v) => { str(v, 'set_characters'); needFont(n._misc.fontName || { family: 'Inter', style: 'Regular' }, 'set_characters'); n._misc.characters = v; n._misc.ranges = []; rec(n, 'PROPERTY_CHANGE', 'characters'); touchLayout() },
+    fontName: (n, v) => { needFont(v, 'set_fontName'); n._misc.fontName = v; rec(n, 'PROPERTY_CHANGE', 'fontName') },
   }
+  const loadedFonts = new Set()
+  const fontKey = (f) => f && `${f.family}/${f.style}`
+  function needFont(f, what) { if (!loadedFonts.has(fontKey(f))) throw new Error(`in ${what}: unloaded font "${fontKey(f)}". Please call figma.loadFontAsync`) }
   function setSizing(n, key, v) {
     if (v === 'HUG' && !(isAuto(n) || n._type === 'TEXT')) throw new Error('in set_layoutSizing: HUG can only be set on auto-layout frames and text nodes')
     if (v === 'FILL' && !(isAuto(n._parent) && n._layoutPositioning === 'AUTO')) throw new Error('in set_layoutSizing: FILL can only be set on children of auto-layout frames')
@@ -517,6 +530,9 @@ function makeWorld(opts = {}) {
       if (isAuto(n)) { if (n._sizingH === 'HUG') n._sizingH = 'FIXED'; if (n._sizingV === 'HUG') n._sizingV = 'FIXED' }
       touchLayout()
     },
+    setRangeFontName: (n, a, b, f) => { if (n._type !== 'TEXT') throw new Error('not text'); needFont(f, 'setRangeFontName'); range(n, a, b); n._misc.ranges.push({ a, b, font: f }) },
+    setRangeTextDecoration: (n, a, b, d) => { range(n, a, b); n._misc.ranges.push({ a, b, decoration: d }) },
+    setRangeHyperlink: (n, a, b, h) => { range(n, a, b); if (h !== null && (!h || (h.type !== 'URL' && h.type !== 'NODE') || typeof h.value !== 'string')) throw new Error('in setRangeHyperlink: bad link'); n._misc.ranges.push({ a, b, link: h }) },
     findChildren: (n, f) => n._children.map((c) => c._p).filter(f),
     // Every descendant of the given types that carries one of the given plugin-data keys.
     findAllWithCriteria: (n, criteria) => {
@@ -532,6 +548,7 @@ function makeWorld(opts = {}) {
     on: (n, t, f) => { pageListeners.push({ page: n, plugin: actor.split(':')[1] || 'A', f }) },
     off: (n, t, f) => { const i = pageListeners.findIndex((l) => l.page === n && l.f === f); if (i >= 0) pageListeners.splice(i, 1) },
   }
+  function range(n, a, b) { const len = String(n._misc.characters || '').length; if (!(a >= 0 && b <= len && a <= b)) throw new Error(`in setRange: range ${a}-${b} outside 0-${len}`); if (!n._misc.ranges) n._misc.ranges = [] }
   /** Resolves on a later task, the way a real async Figma call does. */
   function later(fn) {
     const owner = actor
@@ -599,6 +616,11 @@ function makeWorld(opts = {}) {
       getNodeByIdAsync: (id) => { if (popts.getNodeHangs) return new Promise(() => {}); return later(() => { const n = byId.get(id); return n ? n._p : null }) },
       createFrame: () => mk('FRAME', 'Frame'),
       createRectangle: () => mk('RECTANGLE', 'Rectangle'),
+      createText: () => { const t = mk('TEXT', 'Text'); W_raw(t)._misc.characters = ''; return t },
+      createVector: () => mk('VECTOR', 'Vector'),
+      listAvailableFontsAsync: () => later(() => (popts.fonts || [{ family: 'Inter', style: 'Regular' }, { family: 'Inter', style: 'Bold' }]).map((f) => ({ fontName: f }))),
+      loadFontAsync: (f) => later(() => { const known = popts.fonts || [{ family: 'Inter', style: 'Regular' }, { family: 'Inter', style: 'Bold' }]; if (!known.some((k) => fontKey(k) === fontKey(f))) throw new Error(`mock: font ${fontKey(f)} not available`); loadedFonts.add(fontKey(f)) }),
+      setCurrentPageAsync: (pg) => later(() => { P.currentPage = pg; handlers.currentpagechange.forEach((h) => { try { h() } catch (e) { uncaught.push(e) } }) }),
       variables: {
         getVariableCollectionById: () => { throw new Error('in getVariableCollectionById: Cannot call with documentAccess: dynamic-page. Use figma.variables.getVariableCollectionByIdAsync instead.') },
         getVariableCollectionByIdAsync: (id) => {
@@ -624,7 +646,7 @@ function makeWorld(opts = {}) {
       showUI: () => {},
       on: (t, f) => handlers[t].push(f),
       commitUndo: () => {},
-      viewport: { center: { x: 0, y: 0 }, scrollAndZoomIntoView: () => {} },
+      viewport: { center: { x: 0, y: 0 }, scrollAndZoomIntoView: (nodes) => { P.zoomedTo = nodes.map((n) => n.id) } },
     }
     P.figma = figma
     const ctx = vm.createContext({

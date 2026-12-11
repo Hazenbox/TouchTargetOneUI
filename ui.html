@@ -61,12 +61,35 @@
   }
   .tt .grip:hover { opacity: 1; }
   .tt [hidden] { display: none !important; }
+  /* The ⓘ beside the title, and the short explainer it opens. */
+  .tt .info { width: 16px; height: 16px; padding: 0; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 600; color: var(--tt-muted); }
+  .tt .info:hover { color: var(--tt-text); }
+  /* The explainer opens as a bottom sheet over the panel. */
+  .tt .scrim { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45); opacity: 0; transition: opacity 0.18s; z-index: 10; }
+  .tt .sheet {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 11; max-height: calc(100vh - 24px); display: flex; flex-direction: column;
+    background: var(--figma-color-bg-secondary, #383838); border-radius: 12px 12px 0 0; box-shadow: 0 -6px 24px rgba(0, 0, 0, 0.35);
+    transform: translateY(100%); transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  .tt .sheet.open { transform: none; }
+  .tt .scrim.open { opacity: 1; }
+  .tt .sheet .handle { width: 32px; height: 4px; border-radius: 2px; background: var(--tt-muted); opacity: 0.5; margin: 8px auto 2px; flex: none; }
+  .tt .sheet .head { display: flex; align-items: center; gap: 6px; padding: 4px 8px 4px 16px; flex: none; }
+  .tt .sheet .head h2 { flex: 1; margin: 0; font-size: 12px; font-weight: 500; }
+  .tt .sheet .body { overflow-y: auto; padding: 0 16px 14px; overscroll-behavior: contain; }
+  .tt .sheet h3 { margin: 10px 0 2px; font-size: 11px; font-weight: 500; }
+  .tt .sheet p { margin: 0; color: var(--tt-muted); font-size: 11px; }
+  .tt .sheet .swatch { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; vertical-align: 0; }
+  @media (prefers-reduced-motion: reduce) { .tt .sheet, .tt .scrim { transition: none; } }
+  /* A component named in a message: press it to open that component. */
+  .tt .link { height: auto; padding: 0; border: 0; background: none; color: var(--tt-accent); text-decoration: underline; font-size: 11px; cursor: pointer; }
+  .tt .link:hover { background: none; }
 </style>
 </head>
 <body>
 <section class="tt" id="tt">
   <div class="row">
-    <span class="label title">Touch targets</span>
+    <span class="label title">Touch targets <button class="info" id="ttInfo" title="How touch targets work" aria-label="How touch targets work" aria-expanded="false">i</button></span>
     <button class="icon open" id="ttCollapse" title="Collapse" aria-label="Collapse" aria-expanded="true"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 3.5 5 7l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
   </div>
 
@@ -96,6 +119,32 @@
       </span>
     </div>
     <div class="caption">Add wraps small tappable layers in a frame. The layout shifts. Remove undoes it.</div>
+  </div>
+  <div class="scrim" id="ttScrim" hidden></div>
+  <div class="sheet" id="ttHelp" role="dialog" aria-modal="true" aria-labelledby="ttHelpTitle" hidden>
+    <div class="handle" aria-hidden="true"></div>
+    <div class="head">
+      <h2 id="ttHelpTitle">How touch targets work</h2>
+      <button class="icon" id="ttHelpClose" title="Close" aria-label="Close"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 2l6 6M8 2 2 8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
+    </div>
+    <div class="body">
+      <h3>Sizes</h3>
+      <p>iOS 44 × 44.</p>
+      <p>Android 48 × 48.</p>
+      <p>WCAG requires at least 24 × 24.</p>
+      <h3>Colours</h3>
+      <p><span class="swatch" style="background:#1a9e5c"></span>Full size.</p>
+      <p><span class="swatch" style="background:#e6940d"></span>Smaller than the platform size, at least 24 × 24.</p>
+      <p><span class="swatch" style="background:#db3333"></span>Under 24 × 24.</p>
+      <h3>What counts as tappable</h3>
+      <p>A component with a State layer, or with an Interaction state mode (idle, hover, pressed, focus). Turn any layer on or off with This layer or This component.</p>
+      <h3>Show</h3>
+      <p>Draws the targets over the selected screen. Nothing in your design moves. They stay until you press Hide.</p>
+      <h3>Add containers</h3>
+      <p>Wraps each small tappable layer in a frame of the target size, so the layout makes room. Remove undoes it.</p>
+      <h3>When targets are close</h3>
+      <p>Targets never overlap. Each gives way to its neighbour, which can turn it orange.</p>
+    </div>
   </div>
   <!-- Outside the collapsible part: a message or an error must show even when the section is collapsed. -->
   <div class="message" id="ttMessage" role="status" hidden></div>
@@ -137,9 +186,19 @@
 
   // The message stays until the plugin replaces it, so the window does not jump on every press.
   let messageIsPrompt = false
-  function showMessage(text, isError) {
+  function showMessage(text, isError, links) {
     const m = $('ttMessage')
     m.textContent = text || ''
+    // Components named in the message, in this file: press one to open it.
+    for (const l of links || []) {
+      const b = document.createElement('button')
+      b.className = 'link'
+      b.textContent = 'Open ' + l.name
+      b.title = 'Select ' + l.name + ' in this file'
+      b.onclick = () => post('goto', { id: l.id })
+      m.appendChild(document.createTextNode(' '))
+      m.appendChild(b)
+    }
     m.className = 'message' + (isError ? ' error' : '')
     m.hidden = !text
     messageIsPrompt = !isError && /^Select a /.test(text || '')
@@ -195,7 +254,7 @@
   }
 
   function render(s) {
-    if (s.message !== null) showMessage(s.message)
+    if (s.message !== null) showMessage(s.message, false, s.links)
     renderSelected(s.selected)
   }
 
@@ -219,6 +278,33 @@
     b.setAttribute('aria-expanded', String(open))
   }
   // Sends the label the designer saw, so the press does exactly what the button said.
+  // The explainer: a bottom sheet over the panel. The window grows while it is open, so it can be read without scrolling.
+  let helpOpen = false
+  function setHelp(open) {
+    if (open === helpOpen) return
+    helpOpen = open
+    const sheet = $('ttHelp')
+    const scrim = $('ttScrim')
+    $('ttInfo').setAttribute('aria-expanded', String(open))
+    if (open) {
+      sheet.hidden = false
+      scrim.hidden = false
+      reportHeight()
+      // Next frame, so the slide-in runs from below.
+      requestAnimationFrame(() => { sheet.classList.add('open'); scrim.classList.add('open'); $('ttHelpClose').focus() })
+    } else {
+      sheet.classList.remove('open')
+      scrim.classList.remove('open')
+      const done = () => { if (!helpOpen) { sheet.hidden = true; scrim.hidden = true; reportHeight() } }
+      sheet.addEventListener('transitionend', done, { once: true })
+      setTimeout(done, 300) // in case the transition does not run (reduced motion)
+      $('ttInfo').focus()
+    }
+  }
+  $('ttInfo').onclick = () => setHelp(!helpOpen)
+  $('ttHelpClose').onclick = () => setHelp(false)
+  $('ttScrim').onclick = () => setHelp(false)
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && helpOpen) setHelp(false) })
   $('ttOverlay').onclick = () => act('overlay', { expect: $('ttOverlay').textContent === 'Hide' ? 'hide' : 'show' })
   $('ttApply').onclick = () => act('apply')
   $('ttRemove').onclick = () => act('remove')
@@ -266,8 +352,20 @@
   grip.addEventListener('lostpointercapture', endDrag)
 
   // Tell the plugin how tall the section is, so the window fits it and a message is never cut off.
+  // While the explainer is open, ask for room for it too (the plugin caps the window height).
+  function reportHeight() {
+    let h = $('tt').getBoundingClientRect().height
+    if (helpOpen) {
+      // The sheet's full height, as if nothing had to scroll: its own height is capped by the window.
+      const sheet = $('ttHelp'), body = sheet.querySelector('.body')
+      h = Math.max(h, sheet.offsetHeight - body.clientHeight + body.scrollHeight + 24)
+    }
+    post('resize', { height: h })
+  }
   if (window.ResizeObserver) {
-    new ResizeObserver(() => post('resize', { height: $('tt').getBoundingClientRect().height })).observe($('tt'))
+    const ro = new ResizeObserver(reportHeight)
+    ro.observe($('tt'))
+    ro.observe($('ttHelp'))
   }
   post('init')
 })()

@@ -33,7 +33,8 @@ const names = (W, pg) => W.rectsOf(pg).map((r) => r.name.split(' ·')[0]).sort()
 function snapshot(W, pg) {
   const o = W.overlays(pg)[0]
   if (!o) return []
-  return o.children.map((r) => { const b = r.absoluteBoundingBox; return `${r.name}@${Math.round(b.x * 100) / 100},${Math.round(b.y * 100) / 100},${Math.round(b.width * 100) / 100},${Math.round(b.height * 100) / 100}` }).sort()
+  // Targets only: notes (from Add) are not part of what Show draws.
+  return o.children.filter((r) => r.type === 'RECTANGLE').map((r) => { const b = r.absoluteBoundingBox; return `${r.name}@${Math.round(b.x * 100) / 100},${Math.round(b.y * 100) / 100},${Math.round(b.width * 100) / 100},${Math.round(b.height * 100) / 100}` }).sort()
 }
 /**
  * True when two drawings are the same to within a hundredth of a pixel. Exact text comparison is too

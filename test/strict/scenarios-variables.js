@@ -307,7 +307,9 @@ async function fresh(o = {}, lib = {}) {
     const msg = A.message()
     report('Add: the Button in the slot gets a container (its parent is the slot)', !!S.slotted.parent.tt('wrapper') && S.slotted.parent.parent === S.start && S.slotted.parent.minWidth === 44, { parent: S.slotted.parent.name, message: msg })
     report('Add: layers that are part of an instance (icon buttons in the Header, buttons in the Footer) are still skipped, and the message says so', !S.iconButton.parent.tt('wrapper') && !S.ghost.parent.tt('wrapper') && /1 container added/.test(msg) && /5 skipped: inside a component instance/.test(msg), msg)
-    await A.send('overlay'); await W.run(1000)
+    // Add showed the targets already (it left notes for the instances it could not change).
+    report('Add skipped layers inside instances: targets are now shown, with the notes', A.state().overlayOn, A.state().overlayOn)
+    await W.run(1000)
     const t = rect(W, 'Slotted')
     report('the target of the wrapped Button is its container (44 high), with no errors', !!t && t.height === 44 && health(W, A, 'slot add'), t && [t.width, t.height])
     await A.send('size', { value: 'android' }); await W.run(1000)
@@ -344,7 +346,7 @@ async function fresh(o = {}, lib = {}) {
     await A.select([S.screen]); await A.send('apply'); await W.run(1000)
     const msg = A.message()
     report('if Figma refuses a change in a nested instance\'s slot: reported as "inside a component instance", not as an error', A.errors().length === 0 && W.uncaught.length === 0 && /0 containers added/.test(msg) && /6 skipped: inside a component instance/.test(msg) && !/could not be wrapped/.test(msg), msg)
-    report('  ...the Button is untouched and no half-built container is left anywhere', S.slotted.parent === before.parent && S.slotted.x === before.x && S.slotted.y === before.y && S.start.children.length === before.kids && W.page.children.length === before.top, { kids: S.start.children.length, top: W.page.children.map((n) => n.name) })
+    report('  ...the Button is untouched and no half-built container is left anywhere', S.slotted.parent === before.parent && S.slotted.x === before.x && S.slotted.y === before.y && S.start.children.length === before.kids && W.page.children.filter((n) => !n.getPluginData('tt-overlay')).length === before.top, { kids: S.start.children.length, top: W.page.children.map((n) => n.name) })
   }
 
   // ------------------------------------------------------------------ where choices are stored

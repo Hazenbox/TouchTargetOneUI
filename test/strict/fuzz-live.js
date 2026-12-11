@@ -24,6 +24,9 @@ async function one(seed) {
   // a main component on the canvas with copies of it: setting a mode on it changes which layers are tappable
   const local = new W.N('COMPONENT', 'Local', { w: 28, h: 28, x: 200, y: 200 }); screen2.appendChild(local)
   for (let k = 0; k < 2; k++) { const copy = new W.N('INSTANCE', 'Local copy', { w: 28, h: 28, x: 200 + 40 * (k + 1), y: 200, main: local }); W.attach(copy, new W.N('FRAME', 'ContentWrapper', { w: 16, h: 16 })); (k ? S.screen : screen2).appendChild(copy) }
+  // a copy of a local component holding a small button: Add cannot wrap it there, and leaves a note
+  const navMain = new W.N('COMPONENT', 'Nav', { w: 200, h: 48, x: 0, y: 2000 }); W.page.appendChild(navMain)
+  const nav = new W.N('INSTANCE', 'Nav copy', { w: 200, h: 48, x: 0, y: 700, main: navMain }); W.attach(nav, button(W, 'Locked', { w: 20, h: 20, x: 150, y: 14 })); S.screen.appendChild(nav)
   const A = W.addPlugin('A'); await A.send('init')
   const log = []
   let pinned = null
@@ -68,7 +71,25 @@ async function one(seed) {
     },
     size: async () => { const v = pick(['ios', 'android', '']); A.raw({ type: 'tt:size', value: v }); return `size ${v}` },
     mark: async () => { const v = pick(['yes', 'no', '']); const c = rnd() < 0.4; A.raw({ type: 'tt:mark', value: v, component: c }); return `mark ${v} component=${c}` },
-    apply: async () => { A.raw({ type: 'tt:apply' }); return 'Add' },
+    // Mirrors the plugin's rule: when Add leaves notes for instances, it also shows the targets on the frames it acted on.
+    apply: async () => {
+      const inside = (n, p) => { for (let q = n; q; q = q.parent) if (q === p) return true; return false }
+      const sel = outermost(A.selection().filter((n) => !n.getPluginData('tt-overlay') && !(n.parent && n.parent.getPluginData && n.parent.getPluginData('tt-overlay'))))
+      const before = A.posted.length
+      A.raw({ type: 'tt:apply' })
+      // Add's own answer, not a live refresh that happened to be running at the same time.
+      const isAnswer = (m) => (m.type === 'tt:state' && /containers? added|Select a frame first/.test(m.message || '')) || m.type === 'tt:error'
+      for (let k = 0; k < 60 && !A.posted.slice(before).some(isAnswer); k++) await W.run(100)
+      const answer = A.posted.slice(before).find(isAnswer)
+      if (answer && /skipped: inside a component instance\. Add/.test(answer.message || '')) {
+        const live = (pinned || []).filter((n) => !n.removed && pageOf(n) === W.page)
+        const roots = (sel.length ? sel : live).filter((n) => !n.removed)
+        // Shown already when it, or a frame around it, is shown (the same test as Show).
+        const added = roots.filter((r) => !live.some((p) => inside(r, p)))
+        if (added.length) pinned = outermost(live.concat(added))
+      }
+      return `Add with [${sel.map((n) => n.name)}]`
+    },
     remove: async () => { A.raw({ type: 'tt:remove' }); return 'Remove' },
     undoRect: () => { const r = pick(W.rectsOf()); if (!r) return; W.user(() => (rnd() < 0.5 ? r.remove() : (r.x = r.x + 77))); return 'undo-like damage to a target' },
     undoOverlay: () => { const o = W.overlays()[0]; if (!o) return; W.user(() => (rnd() < 0.5 ? o.remove() : (o.x = o.x - 50))); return 'undo-like damage to the overlay' },

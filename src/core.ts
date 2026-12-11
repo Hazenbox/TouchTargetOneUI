@@ -384,3 +384,116 @@ export function statusOf(effective: Rect, min: number, floor: number): Status {
 export function fmt(n: number): string {
   return String(Math.round(n * 10) / 10)
 }
+
+// ---------------------------------------------------------------------------
+// Notes beside a screen ("Container touch targets can't be applied to an instance...")
+// ---------------------------------------------------------------------------
+
+export interface Point {
+  x: number
+  y: number
+}
+
+export interface NoteIn {
+  id: string
+  /** The instances the note is about (copies of one component on one screen), topmost first. */
+  targets: Rect[]
+  /** The screen (or top-level frame) they sit in: notes go beside it, never over it. */
+  area: Rect
+  /** The note's own size. */
+  w: number
+  h: number
+}
+
+export type NoteSide = 'left' | 'right' | 'above' | 'below'
+
+export interface NoteOut {
+  id: string
+  box: Rect
+  side: NoteSide
+  /** One connector per instance, from the note's edge to the instance's edge: straight, or with two bends. */
+  lines: Point[][]
+  /** The arrow head at each instance's end (an open chevron). */
+  arrows: Point[][]
+}
+
+/**
+ * Places one note per component beside its screen, with an arrow to each copy.
+ * A note goes on the side its first instance is nearer to, level with it, pushed down where notes on the
+ * same side would overlap. When that would cover another frame (a neighbouring screen, say), or another
+ * note, it tries the other side, then above and below the screen. Connectors leave the note's inner edge
+ * and bend in the gap beside the screen, each at a slightly different place so they can be told apart.
+ */
+export function placeNotes(items: readonly NoteIn[], obstacles: readonly Rect[] = [], gap = 48, spacing = 8): NoteOut[] {
+  const cx = (r: Rect) => r.x + r.w / 2
+  const cy = (r: Rect) => r.y + r.h / 2
+  const hits = (r: Rect, list: readonly Rect[]) => list.some((o) => overlapArea(r, o) > 0)
+  // How far each column has filled up: the next note goes after this.
+  const fill = new Map<string, number>()
+  const lanes = new Map<string, number>()
+  const placedBoxes: Rect[] = []
+  const order = items
+    .map((it, i) => ({ it, i }))
+    .filter((x) => x.it.targets.length > 0)
+    .sort((a, b) => a.it.targets[0].y - b.it.targets[0].y || a.i - b.i)
+  const out: NoteOut[] = []
+  for (const { it } of order) {
+    const first = it.targets[0]
+    const areaKey = `${it.area.x},${it.area.y},${it.area.w},${it.area.h}`
+    const near: NoteSide = cx(first) < cx(it.area) ? 'left' : 'right'
+    const far: NoteSide = near === 'left' ? 'right' : 'left'
+    const where = (side: NoteSide): Rect => {
+      const key = `${areaKey}:${side}`
+      const filled = fill.get(key)
+      if (side === 'left' || side === 'right') {
+        const x = side === 'left' ? it.area.x - gap - it.w : right(it.area) + gap
+        const want = cy(first) - it.h / 2
+        return { x, y: filled === undefined ? want : Math.max(want, filled), w: it.w, h: it.h }
+      }
+      const x = Math.min(Math.max(cx(first) - it.w / 2, it.area.x), right(it.area) - it.w)
+      if (side === 'above') return { x, y: (filled === undefined ? it.area.y - gap : filled) - it.h, w: it.w, h: it.h }
+      return { x, y: filled === undefined ? bottom(it.area) + gap : filled, w: it.w, h: it.h }
+    }
+    let side: NoteSide = near
+    let box = where(near)
+    for (const s of [near, far, 'above', 'below'] as NoteSide[]) {
+      const b = where(s)
+      if (!hits(b, obstacles) && !hits(b, placedBoxes)) {
+        side = s
+        box = b
+        break
+      }
+    }
+    const key = `${areaKey}:${side}`
+    fill.set(key, side === 'above' ? box.y - spacing : box.y + box.h + spacing)
+    placedBoxes.push(box)
+
+    const lines: Point[][] = []
+    const arrows: Point[][] = []
+    for (const t of it.targets) {
+      // Each connector in this column bends a little further out, so their upright parts never lie on top of each other.
+      const lane = lanes.get(key) || 0
+      lanes.set(key, lane + 1)
+      const step = Math.min(lane, 5) * 4
+      if (side === 'left' || side === 'right') {
+        const left = side === 'left'
+        const start = { x: left ? right(box) : box.x, y: cy(box) }
+        const end = { x: left ? t.x : right(t), y: cy(t) }
+        const bend = left ? it.area.x - gap / 2 + step : right(it.area) + gap / 2 - step
+        lines.push(Math.abs(start.y - end.y) < 0.5 ? [start, end] : [start, { x: bend, y: start.y }, { x: bend, y: end.y }, end])
+        const dir = left ? 1 : -1
+        arrows.push([{ x: end.x - dir * 6, y: end.y - 5 }, end, { x: end.x - dir * 6, y: end.y + 5 }])
+      } else {
+        const up = side === 'above'
+        const start = { x: cx(box), y: up ? bottom(box) : box.y }
+        const end = { x: cx(t), y: up ? t.y : bottom(t) }
+        const bend = up ? it.area.y - gap / 2 + step : bottom(it.area) + gap / 2 - step
+        lines.push(Math.abs(start.x - end.x) < 0.5 ? [start, end] : [start, { x: start.x, y: bend }, { x: end.x, y: bend }, end])
+        const dir = up ? 1 : -1
+        arrows.push([{ x: end.x - 5, y: end.y - dir * 6 }, end, { x: end.x + 5, y: end.y - dir * 6 }])
+      }
+    }
+    out.push({ id: it.id, box, side, lines, arrows })
+  }
+  return out
+}

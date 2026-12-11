@@ -8,6 +8,8 @@ A Figma plugin that shows and checks touch targets, built as one accordion secti
 - **Size.** Pick `iOS – 44` or `Android – 48` on a frame. These are the platforms' own minimums: Apple's guidelines ask for a 44 × 44 pt hit region, and Material Design and Google's Android accessibility guidance ask for 48 × 48 dp. Every layer inside the frame follows and shows `auto (iOS)` or `auto (Android)`. A nested frame can pick its own. With nothing picked anywhere, iOS is used.
 - **This layer / This component.** Turn a touch target on or off for one layer, or for every copy of a component in the file. Use it when the plugin gets a layer wrong. Your choice always wins over what the plugin would decide.
 - **Containers: Add / Remove.** Add wraps small tappable layers in a frame of the target size, so the layout shifts. Remove undoes it. The message after each press says exactly what was done and what was skipped, with the reason.
+- **Notes for instances.** A container can't be added inside a component instance. When Add skips layers for that reason, a note appears beside the screen for each component: "Container touch targets can't be applied to an instance. Apply on <Component>.", with an arrow to each copy (up to six; the message gives the full count). A note goes on the side of the screen its copy is nearer to; if that would cover another frame, it moves to the other side, then above or below the screen. Notes are drawn with the targets (Add shows them if they were off) and go when you press Hide or Remove. When the main component is in the same file, the message has an "Open <Component>" link that takes you to it; if it is on another page, the targets on this page are hidden, as with any page change.
+- **ⓘ beside the title** opens a short explanation in a bottom sheet.
 
 The window can be resized by dragging its bottom-right corner.
 
@@ -37,6 +39,9 @@ Figma runs plugins on its main thread and has no overlay for them, so the plugin
 Targets follow just after a change, not during a drag: Figma tells a plugin about a change only once it has happened.
 
 ## Known limits
+
+- **The note's look** follows the touch target warning in the Jio OneUI file: warning fill, Body XS Low (JioType if installed, otherwise Inter). The colours are fixed values taken from the OneUI foundations, not linked variables yet.
+- **Links to library components.** Figma gives plugins no way to open a component in another file, so for a library component the note names it without a link. Use Figma's "Go to main component".
 
 - **Add in a frame without auto layout.** Nothing makes room there, so a free-positioned layer that sits too close to another tappable layer is skipped, and the message says so.
 - **Add inside a component instance.** Figma does not allow it. Add the container in the main component. What sits in a slot can be changed, so Add and Remove work there; they change that one copy only, also for content the slot got from its component.

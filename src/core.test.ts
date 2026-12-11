@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { LayerLike, Rect, bottom, contains, divide, expand, firstPlatform, hasDirectStateLayer, hasStateLayer, isInteractionCollection, isStateLayerName, overlapArea, resolveTargets, right, statusOf } from './core'
+import { LayerLike, Rect, bottom, placeNotes, contains, divide, expand, firstPlatform, hasDirectStateLayer, hasStateLayer, isInteractionCollection, isStateLayerName, overlapArea, resolveTargets, right, statusOf } from './core'
 
 const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 0.001, `${a} is not ${b}`)
 
@@ -385,4 +385,81 @@ test('two thousand tappable layers resolve quickly', () => {
   const ms = Date.now() - t0
   assert.equal(out.length, 2000)
   assert.ok(ms < 400, `took ${ms} ms`)
+})
+
+test('notes go beside the screen, on the side nearer the instance, level with it', () => {
+  const screen = { x: 1000, y: 0, w: 390, h: 844 }
+  const out = placeNotes([
+    { id: 'l', targets: [{ x: 1010, y: 100, w: 40, h: 40 }], area: screen, w: 283, h: 56 },
+    { id: 'r', targets: [{ x: 1300, y: 500, w: 40, h: 40 }], area: screen, w: 283, h: 56 },
+  ])
+  const l = out.find((o) => o.id === 'l')!
+  const r = out.find((o) => o.id === 'r')!
+  assert.equal(l.side, 'left')
+  assert.equal(l.box.x + l.box.w, 1000 - 48)
+  assert.equal(l.box.y + l.box.h / 2, 120)
+  assert.equal(r.side, 'right')
+  assert.equal(r.box.x, 1390 + 48)
+  // Level with the instance: a straight line from the note's inner edge to the instance's edge.
+  assert.deepEqual(l.lines[0], [{ x: 952, y: 120 }, { x: 1010, y: 120 }])
+  assert.deepEqual(r.lines[0], [{ x: 1438, y: 520 }, { x: 1340, y: 520 }])
+  // The arrow points at the instance.
+  assert.equal(l.arrows[0][1].x, 1010)
+  assert.ok(l.arrows[0][0].x < 1010)
+  assert.equal(r.arrows[0][1].x, 1340)
+  assert.ok(r.arrows[0][0].x > 1340)
+})
+
+test('notes on the same side never overlap: later ones move down and their connector bends', () => {
+  const screen = { x: 0, y: 0, w: 390, h: 844 }
+  const out = placeNotes([
+    { id: 'b', targets: [{ x: 300, y: 30, w: 24, h: 24 }], area: screen, w: 283, h: 56 },
+    { id: 'a', targets: [{ x: 340, y: 20, w: 24, h: 24 }], area: screen, w: 283, h: 56 },
+    { id: 'c', targets: [{ x: 320, y: 40, w: 24, h: 24 }], area: screen, w: 283, h: 56 },
+  ])
+  const boxes = out.map((o) => o.box).sort((p, q) => p.y - q.y)
+  for (let i = 1; i < boxes.length; i++) assert.ok(boxes[i].y >= boxes[i - 1].y + boxes[i - 1].h + 8 - 1e-9)
+  const bent = out.filter((o) => o.lines[0].length === 4)
+  assert.ok(bent.length >= 1, 'a note pushed down gets a bent connector')
+  for (const o of bent) assert.equal(o.lines[0][2].y, o.lines[0][3].y)
+  // Their upright parts are at different places.
+  const xs = out.map((o) => o.lines[0]).filter((l) => l.length === 4).map((l) => l[1].x)
+  assert.equal(new Set(xs).size, xs.length)
+})
+
+test('notes for different screens, or different sides, do not push each other', () => {
+  const a = { x: 0, y: 0, w: 390, h: 844 }
+  const b = { x: 1000, y: 0, w: 390, h: 844 }
+  const out = placeNotes([
+    { id: '1', targets: [{ x: 300, y: 100, w: 24, h: 24 }], area: a, w: 200, h: 40 },
+    { id: '2', targets: [{ x: 1300, y: 100, w: 24, h: 24 }], area: b, w: 200, h: 40 },
+    { id: '3', targets: [{ x: 10, y: 100, w: 24, h: 24 }], area: a, w: 200, h: 40 },
+  ])
+  for (const o of out) assert.equal(o.box.y, 112 - 20)
+})
+
+test('a note never covers a neighbouring screen: it moves to the other side, then above', () => {
+  const a = { x: 0, y: 400, w: 390, h: 844 }
+  const neighbourRight = { x: 470, y: 400, w: 390, h: 844 }
+  const neighbourLeft = { x: -470, y: 400, w: 390, h: 844 }
+  const it = { id: 'n', targets: [{ x: 300, y: 500, w: 24, h: 24 }], area: a, w: 283, h: 56 }
+  const one = placeNotes([it], [neighbourRight])[0]
+  assert.equal(one.side, 'left')
+  assert.ok(!(overlapArea(one.box, neighbourRight) > 0))
+  const two = placeNotes([it], [neighbourRight, neighbourLeft])[0]
+  assert.equal(two.side, 'above')
+  assert.ok(two.box.y + two.box.h <= a.y - 48 + 1e-9)
+  // From above, the connector comes down onto the instance, and the arrow points down.
+  const last = two.lines[0][two.lines[0].length - 1]
+  assert.deepEqual(last, { x: 312, y: 500 })
+  assert.ok(two.arrows[0][0].y < 500)
+})
+
+test('one note can point at several copies, each with its own arrow', () => {
+  const screen = { x: 0, y: 0, w: 390, h: 844 }
+  const targets = [0, 1, 2].map((i) => ({ x: 300, y: 100 + i * 60, w: 24, h: 24 }))
+  const [o] = placeNotes([{ id: 'list', targets, area: screen, w: 283, h: 56 }])
+  assert.equal(o.lines.length, 3)
+  assert.equal(o.arrows.length, 3)
+  o.lines.forEach((l, i) => assert.deepEqual(l[l.length - 1], { x: 324, y: 112 + i * 60 }))
 })

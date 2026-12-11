@@ -152,7 +152,7 @@ function flowScene(W) {
     report('main component selected on purpose: wrapped', /^1 container added/.test(A.message()) && inner.parent.tt('wrapper') !== '', A.message())
     // an instance now carries a copy of the container: Remove on the instance must not throw
     const inst2 = W.clone(comp); W.raw(inst2)._type = 'INSTANCE'; W.raw(inst2)._main = comp; W.user(() => screen.appendChild(inst2))
-    await A.select([screen]); await A.send('remove'); await A.send('size', { value: 'android' }); await A.send('apply'); await A.send('overlay'); await W.run(3000)
+    await A.select([screen]); await A.send('remove'); await A.send('size', { value: 'android' }); await A.send('apply'); if (!A.state().overlayOn) await A.send('overlay'); await W.run(3000)
     report('container inside an instance: Remove / Size / Add / Show do not throw', health(W, A, 'inst wrapper'), A.message())
     const t = W.rectsOf().map((r) => r.name)
     report('  ...and the wrapped layer inside the instance still gets a target', t.some((n) => n.indexOf('Inner ·') === 0), t)

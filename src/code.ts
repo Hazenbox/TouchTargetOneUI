@@ -1,4 +1,4 @@
-import { Platform, Rect, Status, TargetIn, TargetOut, contains, expand, firstPlatform, fmt, hasDirectStateLayer, hasStateLayer, isInteractionCollection, isStateLayerName, overlapArea, resolveTargets } from './core'
+import { NoteIn, Platform, Point, Rect, Status, TargetIn, TargetOut, contains, expand, firstPlatform, fmt, placeNotes, hasDirectStateLayer, hasStateLayer, isInteractionCollection, isStateLayerName, overlapArea, resolveTargets } from './core'
 
 // ---------------------------------------------------------------------------
 // Keys and sizes
@@ -617,6 +617,7 @@ function shownFramesOf(sel: readonly SceneNode[], live: readonly SceneNode[]): (
 
 /** Switches targets off everywhere on this page. */
 function hideAll(): void {
+  instanceNotes = []
   overlayOn = false
   pinned = null
   cache = null
@@ -929,9 +930,19 @@ function removeOverlay(deep = false): void {
     overlayRef.remove()
     lastOwnWrite = Date.now()
   }
+  noteDrawn.forEach((d) => {
+    for (const n of noteParts(d)) {
+      try {
+        if (!isGone(n) && n.parent !== overlayRef) n.remove()
+      } catch (e) {
+        // already gone
+      }
+    }
+  })
   Array.from(ownIds).forEach(retire)
   overlayRef = null
   drawn = new Map()
+  noteDrawn = new Map()
   figma.currentPage.findChildren((n) => n.getPluginData(KEY_OVERLAY) === SESSION).forEach((n) => n.remove())
   if (deep) {
     try {
@@ -981,7 +992,9 @@ function syncOverlay(s: Scan, careful: boolean): void {
   s.outs.forEach((o, i) => {
     if (o.status !== 'off' && o.effective.w > 0 && o.effective.h > 0) shown.push({ o, name: s.found[i].node.name })
   })
-  if (!shown.length) {
+  const noteBoxes: { x: number; y: number; width: number; height: number }[] = []
+  for (const n of liveNotes()) for (const o of n.owners) noteBoxes.push(o.absoluteBoundingBox as { x: number; y: number; width: number; height: number })
+  if (!shown.length && !noteBoxes.length) {
     removeOverlay()
     return
   }
@@ -989,10 +1002,11 @@ function syncOverlay(s: Scan, careful: boolean): void {
 
   if (!overlayRef || overlayRef.removed) {
     removeOverlay()
-    const minX = Math.min(...shown.map((x) => x.o.effective.x))
-    const minY = Math.min(...shown.map((x) => x.o.effective.y))
-    const maxX = Math.max(...shown.map((x) => x.o.effective.x + x.o.effective.w))
-    const maxY = Math.max(...shown.map((x) => x.o.effective.y + x.o.effective.h))
+    const boxes = shown.map((x) => x.o.effective).concat(noteBoxes.map((b) => ({ x: b.x, y: b.y, w: b.width, h: b.height })))
+    const minX = Math.min(...boxes.map((b) => b.x))
+    const minY = Math.min(...boxes.map((b) => b.y))
+    const maxX = Math.max(...boxes.map((b) => b.x + b.w))
+    const maxY = Math.max(...boxes.map((b) => b.y + b.h))
     const frame = figma.createFrame()
     frame.name = 'Touch targets (overlay, removed when the plugin closes)'
     frame.setPluginData(KEY_OVERLAY, SESSION)
@@ -1090,6 +1104,7 @@ function syncOverlay(s: Scan, careful: boolean): void {
     drawn.delete(id)
     wrote = true
   })
+  if (drawNotes(frame)) wrote = true
 
   if (careful) {
     // A target the designer dragged out of the overlay goes back in, and is placed again.
@@ -1104,6 +1119,7 @@ function syncOverlay(s: Scan, careful: boolean): void {
     // Undo can bring back a single target we had removed: anything in the overlay we are not tracking goes.
     const tracked = new Set<string>()
     drawn.forEach((d) => tracked.add(d.rect.id))
+    noteDrawn.forEach((d) => noteParts(d).forEach((n) => tracked.add(n.id)))
     for (const child of frame.children.slice()) {
       if (tracked.has(child.id)) continue
       const id = child.id
@@ -1127,6 +1143,332 @@ function syncOverlay(s: Scan, careful: boolean): void {
     }
   }
   if (wrote) lastOwnWrite = Date.now()
+}
+
+// ---------------------------------------------------------------------------
+// Notes: "Container touch targets can't be applied to an instance. Apply on <Component>."
+// ---------------------------------------------------------------------------
+
+/**
+ * One note per component per screen, for the copies that kept Add from wrapping a layer inside them,
+ * with an arrow to each copy. Drawn with the targets, gone on Hide.
+ */
+interface Note {
+  key: string
+  owners: SceneNode[]
+  /** The main component to add the container in. */
+  component: string
+  /** Its id when it is in this file, so it can be linked; '' for a library component. */
+  localId: string
+}
+let instanceNotes: Note[] = []
+
+interface NoteDrawn {
+  box: FrameNode
+  text: TextNode
+  lines: VectorNode[]
+  arrows: VectorNode[]
+  sig: string
+  textSig: string
+}
+let noteDrawn = new Map<string, NoteDrawn>()
+/** Copies one note points at; past this many, the note still names the component and the message gives the count. */
+const MAX_ARROWS = 6
+
+const rgb = (hex: string): RGB => ({ r: parseInt(hex.slice(1, 3), 16) / 255, g: parseInt(hex.slice(3, 5), 16) / 255, b: parseInt(hex.slice(5, 7), 16) / 255 })
+/**
+ * The look of the touch target warning in the Jio OneUI file: warning appearance with a subtle
+ * fill, Body XS Low (12 / 16, regular), and a light connector ending in an arrow.
+ */
+const NOTE = { width: 283, padding: 12, radius: 4, fill: rgb('#FFE5D9'), text: rgb('#1C0500'), line: rgb('#F2B391'), size: 12, lineHeight: 16, gap: 48 }
+const NOTE_LEAD = "Container touch targets can't be applied to an instance. Apply on "
+
+let noteFonts: { regular: FontName; bold: FontName } | null = null
+
+/** The library's typeface (JioType) when it is installed, else Inter, which every Figma has. */
+async function loadNoteFonts(): Promise<boolean> {
+  if (noteFonts) return true
+  const choices: { regular: FontName; bold: FontName }[] = []
+  try {
+    const all = await bounded(figma.listAvailableFontsAsync(), [] as Font[], 8000)
+    const jio = all.filter((f) => /jiotype/i.test(f.fontName.family))
+    const families = jio.map((f) => f.fontName.family).filter((f, i, a) => a.indexOf(f) === i)
+    families.sort((a, b) => (/var/i.test(b) ? 1 : 0) - (/var/i.test(a) ? 1 : 0))
+    for (const family of families) {
+      const styles = jio.filter((f) => f.fontName.family === family).map((f) => f.fontName.style)
+      const regular = styles.find((x) => /^(regular|book|normal)$/i.test(x))
+      const bold = styles.find((x) => /^bold$/i.test(x)) || styles.find((x) => /semi ?bold|medium/i.test(x))
+      if (regular && bold) choices.push({ regular: { family, style: regular }, bold: { family, style: bold } })
+    }
+  } catch (e) {
+    // Fall back to Inter below.
+  }
+  choices.push({ regular: { family: 'Inter', style: 'Regular' }, bold: { family: 'Inter', style: 'Bold' } })
+  for (const c of choices) {
+    try {
+      await figma.loadFontAsync(c.regular)
+      await figma.loadFontAsync(c.bold)
+      noteFonts = c
+      return true
+    } catch (e) {
+      // Try the next one.
+    }
+  }
+  return false
+}
+
+/** The instance a locked layer is part of: its main component is where the container has to go. */
+function lockingInstance(node: BaseNode): SceneNode | null {
+  try {
+    for (let p = node.parent; p; p = p.parent) if (p.type === 'INSTANCE') return p
+  } catch (e) {
+    // deleted meanwhile
+  }
+  return null
+}
+
+/** True when one layer is the other or sits inside it, either way round. */
+function related(a: BaseNode, b: BaseNode): boolean {
+  return isWithin(a, new Set([b.id])) || isWithin(b, new Set([a.id]))
+}
+
+/** The top-level frame a note goes beside: the screen its instance is on, else its top-level frame. */
+function noteAreaNode(owner: SceneNode): SceneNode {
+  const { screenTop } = contextOf(owner)
+  return screenTop || placeOf(owner).top
+}
+
+/** Groups the copies that blocked Add by screen and component, and names the component to change. */
+async function notesFor(locked: readonly SceneNode[]): Promise<Note[]> {
+  const owners = new Map<string, SceneNode>()
+  for (const n of locked) {
+    if (isGone(n)) continue
+    const o = lockingInstance(n)
+    if (o && !isGone(o)) owners.set(o.id, o)
+  }
+  const byKey = new Map<string, Note>()
+  for (const owner of Array.from(owners.values())) {
+    let component = ''
+    let localId = ''
+    let componentKey = ''
+    try {
+      component = owner.name
+      componentKey = 'name:' + owner.name
+      if (owner.type === 'INSTANCE' && Date.now() >= slowUntil) {
+        const main = await bounded(owner.getMainComponentAsync(), null, 8000, slowNote)
+        if (main && !isGone(main)) {
+          const set = main.parent && main.parent.type === 'COMPONENT_SET' ? main.parent : null
+          component = set ? set.name : main.name
+          componentKey = set ? set.id : main.id
+          if (!main.remote) localId = main.id
+        }
+      }
+      // The copy may have been deleted while Figma was asked about its component.
+      if (isGone(owner)) continue
+      const key = `${noteAreaNode(owner).id}|${componentKey}`
+      const note = byKey.get(key)
+      if (note) note.owners.push(owner)
+      else byKey.set(key, { key, owners: [owner], component, localId })
+    } catch (e) {
+      if (!isGone(owner)) throw e
+    }
+  }
+  return Array.from(byKey.values())
+}
+
+/** The notes to draw now, each with the copies that still exist, are visible and belong to a shown frame. */
+function liveNotes(): { note: Note; owners: SceneNode[] }[] {
+  if (!noteFonts) return []
+  const live = livePinned()
+  const out: { note: Note; owners: SceneNode[] }[] = []
+  instanceNotes = instanceNotes.filter((n) => {
+    n.owners = n.owners.filter((o) => !isGone(o))
+    return n.owners.length > 0
+  })
+  for (const note of instanceNotes) {
+    const owners = note.owners.filter((o) => {
+      try {
+        return live.some((p) => related(p, o)) && isShown(o) && !!o.absoluteBoundingBox
+      } catch (e) {
+        return false
+      }
+    })
+    if (owners.length) out.push({ note, owners })
+  }
+  return out
+}
+
+const rectOfBox = (b: { x: number; y: number; width: number; height: number }): Rect => ({ x: b.x, y: b.y, w: b.width, h: b.height })
+
+function styleLine(v: VectorNode): void {
+  v.fills = []
+  v.strokes = [{ type: 'SOLID', color: NOTE.line }]
+  v.strokeWeight = 1.5
+  v.strokeCap = 'ROUND'
+  v.strokeJoin = 'ROUND'
+  v.cornerRadius = 8
+}
+
+function newVector(frame: FrameNode): VectorNode {
+  const v = figma.createVector()
+  // Lines go under the notes: insert at the bottom of the overlay.
+  frame.insertChild(0, v)
+  styleLine(v)
+  ownIds.add(v.id)
+  return v
+}
+
+function newNote(frame: FrameNode, fonts: { regular: FontName; bold: FontName }): NoteDrawn {
+  const box = figma.createFrame()
+  frame.appendChild(box)
+  box.layoutMode = 'VERTICAL'
+  box.resize(NOTE.width, 40)
+  box.primaryAxisSizingMode = 'AUTO' // the height follows the text
+  box.counterAxisSizingMode = 'FIXED'
+  box.paddingLeft = box.paddingRight = box.paddingTop = box.paddingBottom = NOTE.padding
+  box.cornerRadius = NOTE.radius
+  box.fills = [{ type: 'SOLID', color: NOTE.fill }]
+  box.clipsContent = false
+  const text = figma.createText()
+  box.appendChild(text)
+  text.fontName = fonts.regular
+  text.fontSize = NOTE.size
+  text.lineHeight = { unit: 'PIXELS', value: NOTE.lineHeight }
+  text.fills = [{ type: 'SOLID', color: NOTE.text }]
+  text.textAutoResize = 'HEIGHT'
+  text.layoutSizingHorizontal = 'FILL'
+  ownIds.add(box.id)
+  ownIds.add(text.id)
+  return { box, text, lines: [], arrows: [], sig: '', textSig: '' }
+}
+
+/** The note's words, with the component's name in bold and underlined, and linked when it is in this file. */
+function writeNoteText(text: TextNode, n: Note, fonts: { regular: FontName; bold: FontName }): void {
+  const full = `${NOTE_LEAD}${n.component}.`
+  text.characters = full
+  text.setRangeFontName(0, full.length, fonts.regular)
+  text.setRangeTextDecoration(0, full.length, 'NONE')
+  text.setRangeHyperlink(0, full.length, null)
+  const start = NOTE_LEAD.length
+  const end = start + n.component.length
+  if (end > start) {
+    text.setRangeFontName(start, end, fonts.bold)
+    text.setRangeTextDecoration(start, end, 'UNDERLINE')
+    if (n.localId) text.setRangeHyperlink(start, end, { type: 'NODE', value: n.localId })
+  }
+}
+
+function setPath(v: VectorNode, pts: readonly Point[]): void {
+  const minX = Math.min(...pts.map((p) => p.x))
+  const minY = Math.min(...pts.map((p) => p.y))
+  v.vectorPaths = [{ windingRule: 'NONE', data: pts.map((p, i) => `${i ? 'L' : 'M'} ${p.x - minX} ${p.y - minY}`).join(' ') }]
+  v.x = minX - overlayOrigin.x
+  v.y = minY - overlayOrigin.y
+}
+
+function removeNodes(nodes: readonly SceneNode[]): void {
+  for (const n of nodes) {
+    try {
+      if (!isGone(n)) n.remove()
+    } catch (e) {
+      // already gone
+    }
+    retire(n.id)
+  }
+}
+
+function dropNote(key: string): void {
+  const d = noteDrawn.get(key)
+  if (!d) return
+  removeNodes([d.box, ...d.lines, ...d.arrows])
+  retire(d.text.id)
+  noteDrawn.delete(key)
+}
+
+/** Every layer of a drawn note that sits directly in the overlay. */
+const noteParts = (d: NoteDrawn): SceneNode[] => [d.box, ...d.lines, ...d.arrows]
+
+/** The other frames on the page that a note must not cover (screens next to this one, say). */
+function noteObstacles(areas: Set<string>): Rect[] {
+  const out: Rect[] = []
+  for (const n of figma.currentPage.children) {
+    try {
+      if (areas.has(n.id) || !n.visible || n.getPluginData(KEY_OVERLAY)) continue
+      const b = n.absoluteBoundingBox
+      if (b) out.push(rectOfBox(b))
+    } catch (e) {
+      // a layer deleted meanwhile
+    }
+  }
+  return out
+}
+
+/** Brings the drawn notes in line with the notes that should show. Returns true when anything was written. */
+function drawNotes(frame: FrameNode): boolean {
+  let wrote = false
+  const fonts = noteFonts
+  const want = fonts ? liveNotes() : []
+  const seen = new Set<string>()
+  const ins: NoteIn[] = []
+  const areas = new Set<string>()
+  for (const { note, owners } of want) {
+    if (!fonts) break
+    let d = noteDrawn.get(note.key)
+    if (d && (isGone(d.text) || noteParts(d).some((x) => isGone(x) || x.parent !== frame))) {
+      dropNote(note.key)
+      d = undefined
+    }
+    if (!d) {
+      d = newNote(frame, fonts)
+      noteDrawn.set(note.key, d)
+      wrote = true
+    }
+    const textSig = `${note.component}|${note.localId}`
+    if (d.textSig !== textSig) {
+      writeNoteText(d.text, note, fonts)
+      d.box.name = `Touch target note · ${note.component}`
+      d.textSig = textSig
+      wrote = true
+    }
+    seen.add(note.key)
+    const shown = owners
+      .map((o) => rectOfBox(o.absoluteBoundingBox as { x: number; y: number; width: number; height: number }))
+      .sort((p, q) => p.y - q.y || p.x - q.x)
+      .slice(0, MAX_ARROWS)
+    // One connector and one arrow per copy pointed at.
+    while (d.lines.length < shown.length) {
+      d.lines.push(newVector(frame))
+      d.arrows.push(newVector(frame))
+      wrote = true
+    }
+    while (d.lines.length > shown.length) {
+      removeNodes([d.lines.pop() as VectorNode, d.arrows.pop() as VectorNode])
+      d.sig = ''
+      wrote = true
+    }
+    const area = noteAreaNode(note.owners[0])
+    areas.add(area.id)
+    const ab = area.absoluteBoundingBox
+    ins.push({ id: note.key, targets: shown, area: ab ? rectOfBox(ab) : shown[0], w: d.box.width, h: d.box.height })
+  }
+  for (const o of placeNotes(ins, noteObstacles(areas), NOTE.gap)) {
+    const d = noteDrawn.get(o.id) as NoteDrawn
+    const sig = JSON.stringify([o.box.x, o.box.y, o.lines, o.arrows, overlayOrigin])
+    if (d.sig === sig) continue
+    d.box.x = o.box.x - overlayOrigin.x
+    d.box.y = o.box.y - overlayOrigin.y
+    o.lines.forEach((l, i) => setPath(d.lines[i], l))
+    o.arrows.forEach((l, i) => setPath(d.arrows[i], l))
+    d.sig = sig
+    wrote = true
+  }
+  Array.from(noteDrawn.keys()).forEach((key) => {
+    if (!seen.has(key)) {
+      dropNote(key)
+      wrote = true
+    }
+  })
+  return wrote
 }
 
 // ---------------------------------------------------------------------------
@@ -1161,6 +1503,8 @@ interface ApplyResult {
   sizingLost: number
   /** The first error Figma gave, for the message. */
   reason: string
+  /** The layers that were skipped because they are part of a component instance. */
+  locked: SceneNode[]
 }
 
 function canHoldWrapper(parent: BaseNode | null): parent is BaseNode & ChildrenMixin {
@@ -1212,7 +1556,7 @@ function isUpright(node: SceneNode): boolean {
 }
 
 async function applyContainers(found: Found[], roots: readonly SceneNode[]): Promise<ApplyResult> {
-  const res: ApplyResult = { wrapped: 0, already: 0, alreadyBigEnough: 0, insideInstance: 0, notPossible: 0, noRoom: 0, failed: 0, broken: 0, sizingLost: 0, reason: '' }
+  const res: ApplyResult = { wrapped: 0, already: 0, alreadyBigEnough: 0, insideInstance: 0, notPossible: 0, noRoom: 0, failed: 0, broken: 0, sizingLost: 0, reason: '', locked: [] }
   // Wrapping inside a main component changes every copy of it. Only do that when the
   // designer selected the component (or something in it) on purpose.
   const inMain = (n: BaseNode | null): boolean => {
@@ -1276,6 +1620,7 @@ async function applyContainers(found: Found[], roots: readonly SceneNode[]): Pro
     }
     if (f.insideInstance) {
       res.insideInstance++
+      res.locked.push(node)
       continue
     }
     const parent = node.parent
@@ -1366,8 +1711,10 @@ async function applyContainers(found: Found[], roots: readonly SceneNode[]): Pro
         restored = false
       }
       if (!restored) res.broken++
-      else if (refused) res.insideInstance++
-      else res.failed++
+      else if (refused) {
+        res.insideInstance++
+        res.locked.push(node)
+      } else res.failed++
     }
   }
   return res
@@ -1702,6 +2049,9 @@ async function setPlatform(value: Platform | ''): Promise<string> {
 }
 
 const join = (a: string | undefined, b: string) => (a ? `${a} ${b}` : b)
+/** Components the next message links to: the designer can open one to add its containers there. */
+let nextLinks: { id: string; name: string }[] = []
+
 /**
  * The frames the panel's "Nothing tappable found in…" is about, while it is shown, so it is
  * cleared when something tappable appears in one of them (and not because another frame has targets).
@@ -1738,6 +2088,7 @@ async function refresh(message?: string, mode: ScanMode = 'full', careful = true
       s.roots = s.roots.filter((r) => !isGone(r))
       if (!s.roots.length) {
         // The frame the targets were shown for is gone (deleted, cut, or on another page).
+        instanceNotes = []
         overlayOn = false
         pinned = null
         cache = null
@@ -1765,11 +2116,16 @@ async function refresh(message?: string, mode: ScanMode = 'full', careful = true
   if (noted) message = join(message, noted)
   // A plain move changes nothing in the panel.
   if (mode === 'fast' && message === undefined) return s
+  const links = nextLinks
+  nextLinks = []
+  const selected = await selectedState()
+  lastLabel = selected.targets
   figma.ui.postMessage({
     type: 'tt:state',
     message: message === undefined ? null : message,
+    links,
     overlayOn,
-    selected: await selectedState(),
+    selected,
   })
   // Looking at the selection can itself raise a note (Figma slow to answer): show it now, not with the next result.
   const late = takeNotes()
@@ -1814,7 +2170,9 @@ async function handle(msg: { type: string; [k: string]: unknown }): Promise<void
     }
     case 'tt:selected': {
       // Targets are pinned: only the "selected layer" part of the panel changes.
-      figma.ui.postMessage({ type: 'tt:selected', selected: await selectedState() })
+      const selected = await selectedState()
+      lastLabel = selected.targets
+      figma.ui.postMessage({ type: 'tt:selected', selected })
       const noted = takeNotes()
       if (noted) figma.ui.postMessage({ type: 'tt:note', message: noted })
       break
@@ -1830,8 +2188,11 @@ async function handle(msg: { type: string; [k: string]: unknown }): Promise<void
       const sel = outermost(currentSelection())
       const live = livePinned()
       if (action === 'hide') {
-        // Nothing selected: hide them all. Otherwise only the shown frames the selection is in.
-        const hit = new Set(shownFramesOf(sel, live))
+        // Nothing selected: hide them all. Otherwise the shown frames the selection is in: all of them, since a
+        // shown frame can end up inside another one (dragged there), and hiding only the inner one would change nothing.
+        const hit = new Set<SceneNode>()
+        const liveById = new Map(live.map((n) => [n.id, n] as [string, SceneNode]))
+        for (const n of sel.slice(0, 500)) for (let p: BaseNode | null = n; p; p = p.parent) { const f = liveById.get(p.id); if (f) hit.add(f) }
         const keep = sel.length ? live.filter((p) => !hit.has(p)) : []
         if (!keep.length) {
           hideAll()
@@ -1839,6 +2200,7 @@ async function handle(msg: { type: string; [k: string]: unknown }): Promise<void
           break
         }
         const hidden = live.filter((p) => keep.indexOf(p) < 0)
+        instanceNotes = instanceNotes.filter((n) => !n.owners.some((o) => !isGone(o) && hidden.some((p) => related(p, o))))
         pinned = keep
         cache = null
         epoch++
@@ -1881,6 +2243,24 @@ async function handle(msg: { type: string; [k: string]: unknown }): Promise<void
       }
       break
     }
+    case 'tt:goto': {
+      // Opens a main component named in a message, so its containers can be added there.
+      const id = typeof msg.id === 'string' ? msg.id : ''
+      const node = id ? await figma.getNodeByIdAsync(id) : null
+      if (!node || isGone(node) || (node.type !== 'COMPONENT' && node.type !== 'COMPONENT_SET')) {
+        await refresh('That component is no longer in this file.')
+        break
+      }
+      let page: BaseNode | null = node
+      while (page && page.type !== 'PAGE') page = page.parent
+      const otherPage = !!page && page.type === 'PAGE' && page !== figma.currentPage
+      const wereShown = overlayOn
+      if (otherPage) await figma.setCurrentPageAsync(page as PageNode)
+      figma.currentPage.selection = [node]
+      figma.viewport.scrollAndZoomIntoView([node])
+      if (otherPage && wereShown) await refresh(`"${node.name}" is on page "${(page as PageNode).name}". Switching page hid the targets and notes; show them again when you go back.`)
+      break
+    }
     case 'tt:apply': {
       const roots = await actionRoots()
       if (!roots.length) {
@@ -1904,12 +2284,43 @@ async function handle(msg: { type: string; [k: string]: unknown }): Promise<void
       if (sync.changed) parts.push(`${sync.changed} resized.`)
       if (sync.stuck) parts.push(`${sync.stuck} could not be resized: auto layout was removed from ${sync.stuck === 1 ? 'it' : 'them'}.`)
       if (r.sizingLost) parts.push(`${n(r.sizingLost, 'layer', 'layers')} could not keep ${r.sizingLost === 1 ? 'its' : 'their'} fill or hug setting.`)
-      if (r.insideInstance) parts.push(`${r.insideInstance} skipped: inside a component instance.`)
+      // The notes for these frames are replaced by what this Add found.
+      const live = roots.filter((x) => !isGone(x))
+      instanceNotes = instanceNotes.filter((n) => !n.owners.some((o) => !isGone(o) && live.some((x) => related(x, o))))
+      if (r.insideInstance) {
+        // One note per component per screen, beside the screen, naming the main component to change.
+        const fresh = await notesFor(r.locked)
+        const names = fresh.map((n) => n.component).filter((x, i, a) => a.indexOf(x) === i)
+        const where = names.length ? ` Add ${r.insideInstance === 1 ? 'it' : 'them'} in the main component${names.length > 1 ? 's' : ''}: ${names.join(', ')}.` : ''
+        parts.push(`${r.insideInstance} skipped: inside a component instance.${where}`)
+        nextLinks = fresh.filter((n) => n.localId).map((n) => ({ id: n.localId, name: n.component })).filter((x, i, a) => a.findIndex((y) => y.id === x.id) === i)
+        if (fresh.length) {
+          if (!(await loadNoteFonts())) parts.push('The notes could not be drawn: no font could be loaded.')
+          else {
+            instanceNotes = instanceNotes.concat(fresh)
+            // The notes are drawn with the targets: show the targets on these frames too, if they are not
+            // shown yet (the same test as Show: a frame is shown when it, or a frame around it, is pinned).
+            const shown = livePinned()
+            const shownIds = new Set(shown.map((x) => x.id))
+            const alive = live.filter((x) => !isGone(x))
+            const added = alive.filter((x) => !isWithin(x, shownIds))
+            if (added.length) {
+              pinned = outermost(shown.concat(added))
+              overlayOn = true
+              cache = null
+              epoch++
+            }
+          }
+        }
+      }
       if (r.notPossible) parts.push(`${r.notPossible} skipped: rotated or flipped, in a grid, or part of a main component.`)
       if (r.noRoom) parts.push(`${r.noRoom} skipped: placed freely and too close to another tappable layer.`)
       if (r.failed) parts.push(`${r.failed} could not be wrapped and ${r.failed === 1 ? 'was' : 'were'} put back${r.reason ? ` (${r.reason})` : ''}.`)
       if (r.broken) parts.push(`${r.broken} could not be wrapped or put back${r.reason && !r.failed ? ` (${r.reason})` : ''}. Use Figma's undo (Cmd or Ctrl + Z) to restore ${r.broken === 1 ? 'it' : 'them'}; that undoes this whole Add.`)
       await refresh(parts.join(' '))
+      // Drawing the targets and notes is its own undo step: the first undo after Add reaches the Add itself
+      // only if this drawing is closed off from it. (The plugin draws them again if they are undone.)
+      figma.commitUndo()
       break
     }
     case 'tt:remove': {
@@ -1919,6 +2330,7 @@ async function handle(msg: { type: string; [k: string]: unknown }): Promise<void
         break
       }
       const where = namesOf(roots) // read now: a selected container is deleted below
+      instanceNotes = instanceNotes.filter((n) => !n.owners.some((o) => !isGone(o) && roots.some((x) => !isGone(x) && related(x, o))))
       let r: RemoveResult
       try {
         r = await removeContainers(roots)
@@ -2163,9 +2575,12 @@ function armSettle(full: boolean): void {
 
 /** True for a layer that is part of some overlay (ours or a teammate's). */
 function isOverlayLayer(node: SceneNode): boolean {
-  if (node.getPluginData(KEY_OVERLAY)) return true
-  const p = node.parent
-  return !!p && p.type !== 'PAGE' && p.type !== 'DOCUMENT' && !!p.getPluginData(KEY_OVERLAY)
+  // The targets sit directly in the overlay; a note's text sits one level deeper.
+  let depth = 0
+  for (let p: BaseNode | null = node; p && p.type !== 'PAGE' && p.type !== 'DOCUMENT' && depth < 3; p = p.parent, depth++) {
+    if (p.getPluginData(KEY_OVERLAY)) return true
+  }
+  return false
 }
 
 function onNodeChange(event: NodeChangeEvent): void {
@@ -2177,6 +2592,26 @@ function onNodeChange(event: NodeChangeEvent): void {
     pending.full = true
   }
   if (pending.any || pending.echo || pending.created) scheduleLive()
+  // Moving a selected layer into or out of a shown frame changes what Show / Hide does, even
+  // when nothing drawn changes (the frame may be hidden): check the button again.
+  if (overlayOn && event.nodeChanges.some((c) => c.type !== 'PROPERTY_CHANGE' || c.properties.indexOf('parent') >= 0)) scheduleLabelCheck()
+}
+
+/** What the Show / Hide button last told the designer. */
+let lastLabel: 'show' | 'hide' | '' = ''
+let labelTimer: number | undefined
+function scheduleLabelCheck(): void {
+  if (labelTimer !== undefined) return
+  labelTimer = setTimeout(() => {
+    labelTimer = undefined
+    let now: 'show' | 'hide' | '' = ''
+    try {
+      now = targetsAction()
+    } catch (e) {
+      now = ''
+    }
+    if (now !== lastLabel) enqueue({ type: 'tt:selected' })
+  }, 100) as unknown as number
 }
 
 /**
@@ -2306,6 +2741,7 @@ watchCurrentPage()
 
 figma.on('currentpagechange', () => {
   mainModeById.clear()
+  instanceNotes = []
   overlayOn = false
   pinned = null
   cache = null

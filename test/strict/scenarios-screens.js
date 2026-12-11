@@ -146,5 +146,28 @@ const message = (P) => P.message()
     await Q.select([]); await Q.send('overlay')
     report('two people: when one hides everything, the other\'s targets stay', W.overlays().length === 1 && P.state().overlayOn && on(W, 'Home') === 2 && health(W, P, 'two people'), { overlays: W.overlays().length })
   }
+  for (const hidden of [false, true]) {
+    // A selected layer dragged out of a shown frame: the button follows, also when nothing drawn changes
+    const W = makeWorld(); const S = screens(W); const P = W.addPlugin('A'); await P.send('init')
+    await P.select([S.A.bar]); await P.send('overlay')
+    if (hidden) { W.user(() => { S.A.screen.visible = false }); await W.run(3000) }
+    await P.select([S.A.a])
+    const before = label(P)
+    W.user(() => S.B.screen.appendChild(S.A.a)); await W.run(500)
+    report(`a selected button dragged out of a shown toolbar${hidden ? ' (its screen hidden)' : ''}: the button changes from Hide to Show by itself`, before === 'hide' && label(P) === 'show' && health(W, P, 'moved out ' + hidden), { before, after: label(P) })
+    W.user(() => S.A.bar.appendChild(S.A.a)); await W.run(500)
+    report('  ...and back to Hide when it is dragged back in', label(P) === 'hide', label(P))
+  }
+  {
+    // A shown frame dragged inside another shown screen: Hide on a layer in it hides both, so the press visibly does something
+    const W = makeWorld(); const S = screens(W); const P = W.addPlugin('A'); await P.send('init')
+    await P.select([S.A.bar]); await P.send('overlay')
+    await P.select([S.B.screen]); await P.send('overlay')
+    W.user(() => S.B.screen.appendChild(S.A.bar)); await W.run(2000)
+    await P.select([S.A.a])
+    const before = label(P)
+    await P.send('overlay', { expect: before }); await W.run(2000)
+    report('a shown toolbar dragged into another shown screen, Hide on a button in it: both are hidden and the button says Show', before === 'hide' && !P.state().overlayOn && W.overlays().length === 0 && label(P) === 'show' && health(W, P, 'nested hide'), { before, after: label(P), on: P.state().overlayOn })
+  }
   summary()
 })().catch((e) => { console.log('ISSUE scenario file crashed -> ' + (e && e.stack || e)); summary() })
