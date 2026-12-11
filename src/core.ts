@@ -471,9 +471,14 @@ export function placeNotes(items: readonly NoteIn[], obstacles: readonly Rect[] 
     const lines: Point[][] = []
     const arrows: Point[][] = []
     // One connector per note, to the copy nearest to it: the note names the component, every copy follows.
-    const reach = (t: Rect) =>
-      side === 'left' ? t.x : side === 'right' ? -right(t) : side === 'above' ? t.y : -bottom(t)
-    const nearest = it.targets.slice().sort((a, b) => reach(a) - reach(b) || Math.abs(cy(a) - cy(box)) - Math.abs(cy(b) - cy(box)))[0]
+    // The real distance between the note and a copy (0 when they touch); centre distance settles a tie.
+    const gapTo = (t: Rect) => {
+      const dx = Math.max(0, box.x - right(t), t.x - right(box))
+      const dy = Math.max(0, box.y - bottom(t), t.y - bottom(box))
+      return Math.hypot(dx, dy)
+    }
+    const centres = (t: Rect) => Math.hypot(cx(t) - cx(box), cy(t) - cy(box))
+    const nearest = it.targets.slice().sort((a, b) => gapTo(a) - gapTo(b) || centres(a) - centres(b))[0]
     for (const t of [nearest]) {
       // Each connector in this column bends a little further out, so their upright parts never lie on top of each other.
       const lane = lanes.get(key) || 0

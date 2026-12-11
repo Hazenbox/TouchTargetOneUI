@@ -265,6 +265,7 @@ function makeWorld(opts = {}) {
   // A team library the file can use (opts.library): { variables: {key: {name, collection}}, collections: {key: {name, modes}}, styles: {key: {name, fontName}} }
   const library = opts.library || { variables: {}, collections: {}, styles: {} }
   const imported = new Map()
+  const styleById = new Map()
   function importVariable(key) {
     const v = library.variables[key]
     if (!v) throw new Error(`mock: no library variable with key ${key}`)
@@ -459,7 +460,7 @@ function makeWorld(opts = {}) {
   }
   const loadedFonts = new Set()
   const fontKey = (f) => f && `${f.family}/${f.style}`
-  function needFont(f, what) { if (!loadedFonts.has(fontKey(f))) throw new Error(`in ${what}: unloaded font "${fontKey(f)}". Please call figma.loadFontAsync`) }
+  function needFont(f, what) { if (!loadedFonts.has(who() + '|' + fontKey(f)) && !(who() === 'setup' && f)) throw new Error(`in ${what}: unloaded font "${fontKey(f)}". Please call figma.loadFontAsync`) }
   function setSizing(n, key, v) {
     if (v === 'HUG' && !(isAuto(n) || n._type === 'TEXT')) throw new Error('in set_layoutSizing: HUG can only be set on auto-layout frames and text nodes')
     if (v === 'FILL' && !(isAuto(n._parent) && n._layoutPositioning === 'AUTO')) throw new Error('in set_layoutSizing: FILL can only be set on children of auto-layout frames')
@@ -562,6 +563,7 @@ function makeWorld(opts = {}) {
       touchLayout()
     },
     setRangeFontName: (n, a, b, f) => { if (n._type !== 'TEXT') throw new Error('not text'); needFont(f, 'setRangeFontName'); range(n, a, b); n._misc.ranges.push({ a, b, font: f }) },
+    getRangeAllFontNames: (n, a, b) => { if (n._type !== 'TEXT') throw new Error('not text'); range(n, a, b); const all = [n._misc.fontName || { family: 'Inter', style: 'Regular' }].concat((n._misc.ranges || []).filter((r) => r.font && r.a < b && r.b > a).map((r) => r.font)); const seen = new Set(); return all.filter((f) => { const k = fontKey(f); if (seen.has(k)) return false; seen.add(k); return true }) },
     setRangeTextDecoration: (n, a, b, d) => { range(n, a, b); n._misc.ranges.push({ a, b, decoration: d }) },
     setRangeHyperlink: (n, a, b, h) => { range(n, a, b); if (h !== null && (!h || (h.type !== 'URL' && h.type !== 'NODE') || typeof h.value !== 'string')) throw new Error('in setRangeHyperlink: bad link'); n._misc.ranges.push({ a, b, link: h }) },
     findChildren: (n, f) => n._children.map((c) => c._p).filter(f),
@@ -581,7 +583,7 @@ function makeWorld(opts = {}) {
     // Binding a variable to a node property (padding, radius...), as Figma's setBoundVariable does.
     setBoundVariable: (n, field, variable) => { if (!variable || typeof variable.id !== 'string') throw new Error('in setBoundVariable: expected a Variable'); n._misc.bound = Object.assign({}, n._misc.bound, { [field]: variable.id }); rec(n, 'PROPERTY_CHANGE', field) },
     // A text style applies to the whole text: per-range fonts and decorations are reset to the style's.
-    setTextStyleIdAsync: (n, id) => later(() => { if (n._type !== 'TEXT') throw new Error('not text'); if (typeof id !== 'string' || !id) throw new Error('in setTextStyleIdAsync: bad id'); n._misc.textStyleId = id; n._misc.ranges = []; rec(n, 'PROPERTY_CHANGE', 'textStyleId') }),
+    setTextStyleIdAsync: (n, id) => later(() => { if (n._type !== 'TEXT') throw new Error('not text'); if (typeof id !== 'string' || !id) throw new Error('in setTextStyleIdAsync: bad id'); n._misc.textStyleId = id; n._misc.ranges = []; const st = styleById.get(id); if (st && st.lineHeight) n._misc.lineHeight = { unit: 'PIXELS', value: st.lineHeight }; rec(n, 'PROPERTY_CHANGE', 'textStyleId'); touchLayout() }),
     getMainComponentAsync: (n) => { stats.mainLookups++; if (n._mainHangs) return new Promise(() => {}); return later(() => { if (n._mainThrows) throw new Error('mock: could not load main component'); return n._main }) },
     on: (n, t, f) => { pageListeners.push({ page: n, plugin: actor.split(':')[1] || 'A', f }) },
     off: (n, t, f) => { const i = pageListeners.findIndex((l) => l.page === n && l.f === f); if (i >= 0) pageListeners.splice(i, 1) },
@@ -589,7 +591,7 @@ function makeWorld(opts = {}) {
   function range(n, a, b) { const len = String(n._misc.characters || '').length; if (!(a >= 0 && b <= len && a <= b)) throw new Error(`in setRange: range ${a}-${b} outside 0-${len}`); if (!n._misc.ranges) n._misc.ranges = [] }
   /** Resolves on a later task, the way a real async Figma call does. */
   function later(fn) {
-    const owner = actor
+    const owner = who()
     return new Promise((resolve, reject) => {
       vSetTimeout(owner, () => { try { resolve(fn()) } catch (e) { reject(e) } }, opts.asyncDelay || 0)
     })
@@ -658,14 +660,14 @@ function makeWorld(opts = {}) {
       createText: () => { const t = mk('TEXT', 'Text'); const r = W_raw(t); r._misc.characters = ''; r._misc.textAutoResize = 'WIDTH_AND_HEIGHT'; r._w = 0; r._h = 0; return t },
       createVector: () => mk('VECTOR', 'Vector'),
       listAvailableFontsAsync: () => later(() => (popts.fonts || [{ family: 'Inter', style: 'Regular' }, { family: 'Inter', style: 'Bold' }]).map((f) => ({ fontName: f }))),
-      loadFontAsync: (f) => later(() => { const known = popts.fonts || [{ family: 'Inter', style: 'Regular' }, { family: 'Inter', style: 'Bold' }]; if (!known.some((k) => fontKey(k) === fontKey(f))) throw new Error(`mock: font ${fontKey(f)} not available`); loadedFonts.add(fontKey(f)) }),
+      loadFontAsync: (f) => later(() => { const known = popts.fonts || [{ family: 'Inter', style: 'Regular' }, { family: 'Inter', style: 'Bold' }]; if (!known.some((k) => fontKey(k) === fontKey(f))) throw new Error(`mock: font ${fontKey(f)} not available`); loadedFonts.add(who() + '|' + fontKey(f)) }),
       setCurrentPageAsync: (pg) => later(() => { P.currentPage = pg; handlers.currentpagechange.forEach((h) => { try { h() } catch (e) { uncaught.push(e) } }) }),
       teamLibrary: {
-        getVariablesInLibraryCollectionAsync: (key) => later(() => Object.keys(library.variables).filter((k) => library.variables[k].collection === key).map((k) => ({ key: k, name: library.variables[k].name, resolvedType: 'COLOR' }))),
+        getVariablesInLibraryCollectionAsync: (key) => library.hangs ? new Promise(() => {}) : later(() => Object.keys(library.variables).filter((k) => library.variables[k].collection === key).map((k) => ({ key: k, name: library.variables[k].name, resolvedType: 'COLOR' }))),
       },
-      importStyleByKeyAsync: (key) => later(() => { const st = library.styles[key]; if (!st) throw new Error(`mock: no library style with key ${key}`); return { id: `S:${key},1:1`, key, name: st.name, type: 'TEXT', fontName: st.fontName, remote: true } }),
+      importStyleByKeyAsync: (key) => library.hangs ? new Promise(() => {}) : later(() => { const st = library.styles[key]; if (!st) throw new Error(`mock: no library style with key ${key}`); styleById.set(`S:${key},1:1`, st); return { id: `S:${key},1:1`, key, name: st.name, type: 'TEXT', fontName: st.fontName, remote: true } }),
       variables: {
-        importVariableByKeyAsync: (key) => later(() => importVariable(key)),
+        importVariableByKeyAsync: (key) => library.hangs ? new Promise(() => {}) : later(() => importVariable(key)),
         setBoundVariableForPaint: (paint, field, variable) => { if (!variable || typeof variable.id !== 'string') throw new Error('in setBoundVariableForPaint: expected a Variable'); return Object.assign({}, paint, { boundVariables: { [field]: { type: 'VARIABLE_ALIAS', id: variable.id } } }) },
         getVariableCollectionById: () => { throw new Error('in getVariableCollectionById: Cannot call with documentAccess: dynamic-page. Use figma.variables.getVariableCollectionByIdAsync instead.') },
         getVariableCollectionByIdAsync: (id) => {

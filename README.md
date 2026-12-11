@@ -43,7 +43,7 @@ Targets follow just after a change, not during a drag: Figma tells a plugin abou
 
 - **The note's look** is the touch target warning in the Jio OneUI file. When the file has the OneUI Foundations library enabled, the note uses its tokens: fill `colour/surface/surface` with the modes Appearance warning, Surface subtle, 2500-1300 and 2500 (set on the targets layer), text `colour/content/medium` in the `body/XS/low` style, padding `dimensions/spacings/3` and `2-5`. Without the library it uses the same values, fixed, and the panel says so once. Reading the library needs Figma's "team library" permission, which the manifest asks for.
 - **Connectors.** Figma does not let a plugin create or copy a connector in a Design file, so the note's connector is drawn as a line with an arrow, in the same colour, width and rounding as yours.
-- **Targets layers from older versions** ("…removed when the plugin closes") are cleared when the plugin opens on the page: they hold no record of what was shown, so they cannot be picked up. Press Show once to draw them again.
+- **Targets layers from older versions** ("…removed when the plugin closes") are converted when the plugin opens on the page: the screens their targets sat on are shown again by this version, a layer someone dropped into them goes back onto the page, and the old layer is removed once the new one has saved those screens.
 - **Links to library components.** Figma gives plugins no way to open a component in another file, so for a library component the note names it without a link. Use Figma's "Go to main component".
 - **Clicking the note's link** may not work on the canvas, because the targets layer is locked. Not yet checked in Figma.
 

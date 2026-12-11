@@ -83,7 +83,7 @@ function world(o = {}) {
     report('the component name is bold, underlined, and links to the main component in this file', bold && under && !!link && link.link.type === 'NODE' && link.link.value === nav.id, ranges)
     const nb = box(notes[0]), sb = box(screen), hb = box(header)
     report('the note sits beside the screen (right side, the header row is on the right), level with the instance, not over the design', nb.x === sb.x + sb.w + 48 && !overlaps(nb, sb) && Math.abs(nb.y + nb.h / 2 - (hb.y + hb.h / 2)) < 0.01, { note: nb, screen: sb })
-    report('the note has the warning look: #FFDEC5 background, #180200 text at 78.5 %, 283 wide, radius 12', Math.round(notes[0].fills[0].color.g * 255) === 0xde && Math.round(notes[0].fills[0].color.b * 255) === 0xc5 && nb.w === 283 && Math.round(t.fills[0].color.r * 255) === 0x18 && Math.abs(t.fills[0].opacity - 0.785) < 0.001 && notes[0]._misc.cornerRadius === 12, { fill: notes[0].fills[0].color, w: nb.w })
+    report('the note has the warning look: #FFDEC5 background, #180200 text bound to its token (which carries its own transparency), 283 wide, radius 12', Math.round(notes[0].fills[0].color.g * 255) === 0xde && Math.round(notes[0].fills[0].color.b * 255) === 0xc5 && nb.w === 283 && Math.round(t.fills[0].color.r * 255) === 0x18 && t.fills[0].opacity === 1 && !!t.fills[0].boundVariables && notes[0]._misc.cornerRadius === 12, { fill: notes[0].fills[0].color, w: nb.w })
     report('a connector and an arrow are drawn with it', vectors(W).length === 2 && vectors(W).every((v) => v.vectorPaths && /^M /.test(v.vectorPaths[0].data)), vectors(W).map((v) => v.vectorPaths))
     report('the panel itself shows nothing for this Add (the note on the canvas says it)', A.shown() === '', A.shown())
     report('no errors', health(W, A, 'note basic'))
@@ -308,7 +308,8 @@ function world(o = {}) {
     const before = W.page.children.length
     const A = W.addPlugin('A'); await A.send('init'); await W.run(1000)
     // Older builds did not tag their drawing, so the layer goes as a whole: nothing of it is left loose on the page.
-    report('an older version\'s targets layer (from another computer) is cleared on opening, with nothing of it left on the page', old.removed && W.page.children.length === before - 1 && !W.page.children.some((n) => / · \d/.test(n.name)) && !A.state().overlayOn && health(W, A, 'legacy any'), { oldRemoved: old.removed, children: W.page.children.map((n) => n.name) })
+    // It is converted: the screen its targets were on is shown again by this version, and the panel says Hide.
+    report('an older version\'s targets layer (from another computer) is converted on opening: the old layer goes, its screen is shown by this version', old.removed && A.state().overlayOn && W.overlays().length === 1 && !!W.rectsOf().length === false && !W.page.children.some((n) => / · \d/.test(n.name)) && health(W, A, 'legacy any'), { oldRemoved: old.removed, on: A.state().overlayOn, children: W.page.children.map((n) => n.name) })
   }
   summary()
 })().catch((e) => { console.log('ISSUE scenario file crashed -> ' + (e && e.stack || e)); summary() })

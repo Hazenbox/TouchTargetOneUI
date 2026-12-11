@@ -282,8 +282,13 @@
       placedBoxes.push(box);
       const lines = [];
       const arrows = [];
-      const reach = (t) => side === "left" ? t.x : side === "right" ? -right(t) : side === "above" ? t.y : -bottom(t);
-      const nearest = it.targets.slice().sort((a, b) => reach(a) - reach(b) || Math.abs(cy(a) - cy(box)) - Math.abs(cy(b) - cy(box)))[0];
+      const gapTo = (t) => {
+        const dx = Math.max(0, box.x - right(t), t.x - right(box));
+        const dy = Math.max(0, box.y - bottom(t), t.y - bottom(box));
+        return Math.hypot(dx, dy);
+      };
+      const centres = (t) => Math.hypot(cx(t) - cx(box), cy(t) - cy(box));
+      const nearest = it.targets.slice().sort((a, b) => gapTo(a) - gapTo(b) || centres(a) - centres(b))[0];
       for (const t of [nearest]) {
         const lane = lanes.get(key) || 0;
         lanes.set(key, lane + 1);
@@ -373,8 +378,6 @@
   var DEFAULT_PLATFORM = "ios";
   var FLOOR = 24;
   var SESSION = `s${Date.now().toString(36)}${Math.floor(Math.random() * 1e9).toString(36)}`;
-  var SESSIONS_KEY = "touch-target-sessions-v1";
-  var earlierSessions = [];
   var isSessionTag = (x) => typeof x === "string" && /^s[a-z0-9]{8,}$/.test(x);
   function isGoneError(e) {
     const text = e instanceof Error ? e.message : String(e);
@@ -951,6 +954,15 @@
     }
   }
   function removeOverlay(deep = false) {
+    if (converting) {
+      for (const o of converting.frames) {
+        try {
+          if (!o.removed) o.remove();
+        } catch (e) {
+        }
+      }
+      converting = null;
+    }
     drawn.forEach((d) => {
       try {
         if (!isGone(d.rect) && d.rect.parent !== overlayRef) d.rect.remove();
@@ -988,12 +1000,99 @@
       }
     }
   }
-  function removeLeftoverOverlays() {
-    figma.currentPage.findChildren((n) => {
+  function isOldDrawing(n) {
+    if (n.type === "RECTANGLE" && / · \d+×\d+/.test(n.name)) return true;
+    if (n.type === "VECTOR") return true;
+    if (n.type === "FRAME" && n.name.indexOf("Touch target note") === 0) return true;
+    if (n.type === "FRAME") {
+      const t = n.children.find((c) => c.type === "TEXT");
+      if (t && n.children.length === 1 && t.characters.indexOf("Container touch targets can't be applied") === 0) return true;
+    }
+    return false;
+  }
+  var converting = null;
+  function screenAt(parent, skip, x, y) {
+    const kids = parent.children.slice().reverse();
+    for (const t of kids) {
+      if (skip.indexOf(t) >= 0 || !t.visible || t.getPluginData(KEY_OVERLAY) || isOverlayFrame(t)) continue;
+      const tb = t.absoluteBoundingBox;
+      if (!tb || x < tb.x || x > tb.x + tb.width || y < tb.y || y > tb.y + tb.height) continue;
+      if (t.type === "SECTION") return screenAt(t, skip, x, y);
+      return t;
+    }
+    return null;
+  }
+  function convertOldOverlays() {
+    const page = figma.currentPage;
+    const old = page.children.filter((n) => {
       if (n.type !== "FRAME" || n.getSharedPluginData(SHARED, KEY_STATE) !== "") return false;
       const tag = n.getPluginData(KEY_OVERLAY);
       return isSessionTag(tag) && tag !== SESSION;
-    }).forEach((n) => n.remove());
+    });
+    if (!old.length) {
+      converting = null;
+      return [];
+    }
+    const screens = [];
+    for (const o of old) {
+      try {
+        for (const child of o.children.slice()) {
+          if (!isOldDrawing(child)) {
+            const at = child.absoluteTransform;
+            const b2 = child.absoluteBoundingBox;
+            page.appendChild(child);
+            if ("rotation" in child && child.rotation) {
+              child.relativeTransform = at;
+            } else if (b2) {
+              child.x = at ? at[0][2] : b2.x;
+              child.y = at ? at[1][2] : b2.y;
+            }
+            continue;
+          }
+          if (child.type !== "RECTANGLE") continue;
+          const b = child.absoluteBoundingBox;
+          if (!b) continue;
+          const under = screenAt(page, old, b.x + b.width / 2, b.y + b.height / 2);
+          if (under && screens.indexOf(under) < 0) screens.push(under);
+        }
+      } catch (e) {
+      }
+    }
+    if (!screens.length) {
+      for (const o of old) {
+        try {
+          o.remove();
+        } catch (e) {
+        }
+      }
+      converting = null;
+      return [];
+    }
+    converting = { page, frames: old, screens: screens.slice() };
+    return screens;
+  }
+  function clearConverted() {
+    const c = converting;
+    if (!c || c.page !== figma.currentPage) return false;
+    let saved = [];
+    try {
+      saved = JSON.parse(knownState).pinned || [];
+    } catch (e) {
+      return false;
+    }
+    if (!c.screens.every((n) => isGone(n) || saved.indexOf(n.id) >= 0)) return false;
+    converting = null;
+    let removed = false;
+    for (const o of c.frames) {
+      try {
+        if (!o.removed) {
+          o.remove();
+          removed = true;
+        }
+      } catch (e) {
+      }
+    }
+    return removed;
   }
   function newTarget(frame, forId) {
     const rect = figma.createRectangle();
@@ -1167,6 +1266,7 @@
       }
     }
     if (saveState(frame)) wrote = true;
+    if (clearConverted()) wrote = true;
     if (wrote) lastOwnWrite = Date.now();
   }
   var knownState = "";
@@ -1314,48 +1414,81 @@
   };
   var noteTokens = null;
   var noteTokensTried = false;
-  var modesSetOn = "";
+  var modesSeen = "";
+  var noteTokensRetryAt = 0;
   async function loadNoteTokens() {
-    if (noteTokensTried) return;
+    if (noteTokens || noteTokensTried && Date.now() < noteTokensRetryAt) return;
     noteTokensTried = true;
-    const variable = async (key) => {
+    let slow = false;
+    const ask = async (work) => {
+      const noAnswer2 = { none: true };
+      let got2;
       try {
-        return await bounded(figma.variables.importVariableByKeyAsync(key), null, 8e3);
+        got2 = await bounded(
+          work().then(
+            (v) => ({ v }),
+            () => ({ failed: true })
+          ),
+          noAnswer2,
+          8e3
+        );
+      } catch (e) {
+        return null;
+      }
+      if (got2 === noAnswer2) {
+        slow = true;
+        return null;
+      }
+      return "v" in got2 ? got2.v : null;
+    };
+    const variable = (key) => ask(() => figma.variables.importVariableByKeyAsync(key));
+    const textStyle = async () => {
+      try {
+        const style2 = await ask(() => figma.importStyleByKeyAsync(ONEUI_NOTE.textStyle));
+        if (!style2 || style2.type !== "TEXT") return null;
+        await figma.loadFontAsync(style2.fontName);
+        return style2;
       } catch (e) {
         return null;
       }
     };
-    const fill = await variable(ONEUI_NOTE.fill);
-    const text = await variable(ONEUI_NOTE.text);
-    const padX = await variable(ONEUI_NOTE.padX);
-    const padY = await variable(ONEUI_NOTE.padY);
-    let style = null;
-    try {
-      const st = await bounded(figma.importStyleByKeyAsync(ONEUI_NOTE.textStyle), null, 8e3);
-      if (st && st.type === "TEXT") {
-        await figma.loadFontAsync(st.fontName);
-        style = st;
-      }
-    } catch (e) {
-      style = null;
-    }
-    const modes = [];
-    for (const [key, modeName] of ONEUI_NOTE.modes) {
+    const mode = async ([key, modeName]) => {
       try {
-        const list = await bounded(figma.teamLibrary.getVariablesInLibraryCollectionAsync(key), [], 8e3);
+        const list = await ask(() => figma.teamLibrary.getVariablesInLibraryCollectionAsync(key)) || [];
         let one = null;
         for (const lv of list.slice(0, 3)) {
           one = await variable(lv.key);
           if (one) break;
         }
-        const collection = one ? await bounded(figma.variables.getVariableCollectionByIdAsync(one.variableCollectionId), null, 8e3) : null;
-        const mode = collection ? collection.modes.find((m) => m.name === modeName) : void 0;
-        if (collection && mode) modes.push({ collection, modeId: mode.modeId });
+        const collection = one ? await ask(() => figma.variables.getVariableCollectionByIdAsync(one.variableCollectionId)) : null;
+        const m = collection ? collection.modes.find((x) => x.name === modeName) : void 0;
+        return collection && m ? { collection, modeId: m.modeId } : null;
       } catch (e) {
+        return null;
       }
-    }
+    };
+    const all = Promise.all([
+      variable(ONEUI_NOTE.fill),
+      variable(ONEUI_NOTE.text),
+      variable(ONEUI_NOTE.padX),
+      variable(ONEUI_NOTE.padY),
+      textStyle(),
+      Promise.all(ONEUI_NOTE.modes.map(mode))
+    ]);
+    const noAnswer = { none: true };
+    const got = await bounded(all, noAnswer, 12e3);
+    if (got === noAnswer) slow = true;
+    const [fill, text, padX, padY, style, found] = got === noAnswer ? [null, null, null, null, null, []] : got;
+    const modes = found.filter((m) => !!m);
     noteTokens = fill && text && modes.length === ONEUI_NOTE.modes.length ? { fill, text, padX, padY, style, modes } : null;
-    if (!noteTokens) notes.push("The OneUI Foundations library is not available in this file, so the notes use fixed colours.");
+    if (noteTokens) return;
+    if (slow) {
+      noteTokensRetryAt = Date.now() + 6e4;
+      notes.push("Figma was slow to answer about the OneUI library, so the notes use fixed colours for now.");
+    } else {
+      noteTokensRetryAt = Date.now() + 10 * 6e4;
+      notes.push("The OneUI Foundations library is not available in this file, so the notes use fixed colours.");
+    }
   }
   var NOTE_LEAD = "Container touch targets can't be applied to an instance. Apply on ";
   var noteFonts = null;
@@ -1504,7 +1637,7 @@
     box.cornerRadius = NOTE.radius;
     box.fills = [notePaint(NOTE.fill, t ? t.fill : null)];
     box.clipsContent = false;
-    if (text) text.fills = [notePaint(NOTE.text, t ? t.text : null, NOTE.textOpacity)];
+    if (text) text.fills = [notePaint(NOTE.text, t ? t.text : null, t ? 1 : NOTE.textOpacity)];
   }
   function newNote(frame, fonts, key) {
     const box = figma.createFrame();
@@ -1545,7 +1678,11 @@
     const style = noteTokens ? noteTokens.style : null;
     if (style) {
       text.setTextStyleIdAsync(style.id).then(() => {
-        if (!isGone(text) && text.characters === full) name();
+        if (isGone(text) || text.characters !== full) return;
+        name();
+        lastOwnWrite = Date.now();
+        pending.any = true;
+        scheduleLive();
       }).catch(() => {
       });
     }
@@ -1573,6 +1710,32 @@
     retire(d.text.id);
     noteDrawn.delete(key);
   }
+  var loadedTextFonts = /* @__PURE__ */ new Set();
+  var unloadableNotes = /* @__PURE__ */ new Set();
+  function textReady(text) {
+    try {
+      if (text.characters.length === 0) return true;
+      const fonts = text.getRangeAllFontNames(0, text.characters.length);
+      return fonts.every((f) => loadedTextFonts.has(`${f.family}/${f.style}`) || noteFonts !== null && [noteFonts.regular, noteFonts.bold].some((n) => n.family === f.family && n.style === f.style));
+    } catch (e) {
+      return true;
+    }
+  }
+  function loadTextFonts(text, key) {
+    if (unloadableNotes.has(key)) return;
+    let fonts = [];
+    try {
+      fonts = text.getRangeAllFontNames(0, text.characters.length);
+    } catch (e) {
+      return;
+    }
+    Promise.all(fonts.map((f) => figma.loadFontAsync(f).then(() => loadedTextFonts.add(`${f.family}/${f.style}`)))).then(() => {
+      pending.any = true;
+      scheduleLive();
+    }).catch(() => {
+      unloadableNotes.add(key);
+    });
+  }
   var noteParts = (d) => [d.box, ...d.lines, ...d.arrows];
   function noteObstacles(areas) {
     const out = [];
@@ -1590,15 +1753,30 @@
     let wrote = false;
     const fonts = noteFonts;
     const want = fonts ? liveNotes() : [];
-    if (want.length && noteTokens && modesSetOn !== frame.id) {
-      const set = frame.explicitVariableModes || {};
-      for (const m of noteTokens.modes) {
-        if (set[m.collection.id] !== m.modeId) {
-          frame.setExplicitVariableModeForCollection(m.collection, m.modeId);
-          wrote = true;
+    if (want.length && noteTokens) {
+      let now = "";
+      try {
+        now = JSON.stringify(frame.explicitVariableModes || {});
+      } catch (e) {
+        now = "";
+      }
+      if (now !== modesSeen) {
+        for (const m of noteTokens.modes) {
+          try {
+            const set = frame.explicitVariableModes || {};
+            if (set[m.collection.id] !== m.modeId) {
+              frame.setExplicitVariableModeForCollection(m.collection, m.modeId);
+              wrote = true;
+            }
+          } catch (e) {
+          }
+        }
+        try {
+          modesSeen = JSON.stringify(frame.explicitVariableModes || {});
+        } catch (e) {
+          modesSeen = now;
         }
       }
-      modesSetOn = frame.id;
     }
     const seen = /* @__PURE__ */ new Set();
     const ins = [];
@@ -1623,7 +1801,9 @@
         wrote = true;
       }
       const textSig = `${note.component}|${note.localId}`;
-      if (d.textSig !== textSig) {
+      if (d.textSig !== textSig && !textReady(d.text)) {
+        loadTextFonts(d.text, note.key);
+      } else if (d.textSig !== textSig) {
         writeNoteText(d.text, note, fonts);
         d.box.name = `Touch target note \xB7 ${note.component}`;
         d.textSig = textSig;
@@ -2218,10 +2398,23 @@
   }
   async function adoptFromPage() {
     const page = figma.currentPage;
+    let fromOld = [];
+    try {
+      fromOld = convertOldOverlays();
+    } catch (e) {
+      fromOld = [];
+    }
+    if (fromOld.length) {
+      pinned = outermost(livePinned().concat(fromOld));
+      overlayOn = true;
+      cache = null;
+      epoch++;
+    }
     const started = epoch;
     const frames = overlaysOnPage();
     const readAs = frames.map((f) => `${f.id}=${f.getSharedPluginData(SHARED, KEY_STATE)}`).join("|");
     if (!frames.length) {
+      if (fromOld.length) return;
       if (overlayOn || pinned || instanceNotes.length) {
         overlayOn = false;
         pinned = null;
@@ -2285,6 +2478,7 @@
     heldIds = held;
     adoptFrame(first);
     clearStrayParts();
+    for (const n of fromOld) if (!isGone(n) && roots.indexOf(n) < 0) roots.push(n);
     pinned = roots.length ? outermost(roots) : null;
     overlayOn = roots.length > 0;
     instanceNotes = overlayOn ? restored : [];
@@ -2300,14 +2494,6 @@
   async function handle(msg) {
     switch (msg.type) {
       case "tt:init": {
-        try {
-          const stored = await bounded(figma.clientStorage.getAsync(SESSIONS_KEY), void 0, 3e3);
-          earlierSessions = Array.isArray(stored) ? stored.filter((x) => isSessionTag(x) && x !== SESSION) : [];
-          await bounded(figma.clientStorage.setAsync(SESSIONS_KEY, earlierSessions.concat(SESSION).slice(-8)), void 0, 3e3);
-        } catch (e) {
-          earlierSessions = [];
-        }
-        removeLeftoverOverlays();
         moveOldChoices();
         watchSelection();
         await adoptFromPage();
@@ -2839,11 +3025,6 @@
     overlayRef = null;
     drawn = /* @__PURE__ */ new Map();
     noteDrawn = /* @__PURE__ */ new Map();
-    try {
-      removeLeftoverOverlays();
-    } catch (e) {
-      report(e);
-    }
     try {
       watchCurrentPage();
     } catch (e) {

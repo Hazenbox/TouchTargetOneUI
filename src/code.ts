@@ -108,8 +108,6 @@ const FLOOR = 24
 // page never remove each other's. (No user id is read: that would need an extra permission.)
 const SESSION = `s${Date.now().toString(36)}${Math.floor(Math.random() * 1e9).toString(36)}`
 /** Tags of this person's earlier runs on this computer, so an overlay left by a crash can be cleared. */
-const SESSIONS_KEY = 'touch-target-sessions-v1'
-let earlierSessions: string[] = []
 /**
  * What a tag written by this plugin looks like. Checked before anything is deleted by tag:
  * an empty or damaged tag must never match, because layers with no tag at all read as "".
@@ -979,6 +977,17 @@ function rescueDesign(frame: FrameNode): void {
 }
 
 function removeOverlay(deep = false): void {
+  // Older-version targets layers still being converted go with the targets.
+  if (converting) {
+    for (const o of converting.frames) {
+      try {
+        if (!o.removed) o.remove()
+      } catch (e) {
+        // already gone
+      }
+    }
+    converting = null
+  }
   // A target the designer dragged out of the overlay is still ours to clean up.
   drawn.forEach((d) => {
     try {
@@ -1023,22 +1032,120 @@ function removeOverlay(deep = false): void {
   }
 }
 
-/** Removes overlays this person left behind in an earlier run (for example after a crash). */
+/** True for a layer an older build drew in its targets layer: a target ("Send · 44×44 · full"), a note, a line. */
+function isOldDrawing(n: SceneNode): boolean {
+  if (n.type === 'RECTANGLE' && / · \d+×\d+/.test(n.name)) return true
+  if (n.type === 'VECTOR') return true // its lines and arrow heads; nobody puts a loose vector in a targets layer
+  if (n.type === 'FRAME' && n.name.indexOf('Touch target note') === 0) return true
+  // A note whose renaming never ran: known by its words.
+  if (n.type === 'FRAME') {
+    const t = n.children.find((c) => c.type === 'TEXT') as TextNode | undefined
+    if (t && n.children.length === 1 && t.characters.indexOf("Container touch targets can't be applied") === 0) return true
+  }
+  return false
+}
+
+/** Old targets layers being converted, kept on the page until this version has saved the screens they showed. */
+let converting: { page: PageNode; frames: FrameNode[]; screens: SceneNode[] } | null = null
+
+/** The frame a point falls on: the topmost screen, looking inside sections. */
+function screenAt(parent: ChildrenMixin, skip: SceneNode[], x: number, y: number): SceneNode | null {
+  const kids = parent.children.slice().reverse() // topmost first
+  for (const t of kids) {
+    if (skip.indexOf(t) >= 0 || !t.visible || t.getPluginData(KEY_OVERLAY) || isOverlayFrame(t)) continue
+    const tb = t.absoluteBoundingBox
+    if (!tb || x < tb.x || x > tb.x + tb.width || y < tb.y || y > tb.y + tb.height) continue
+    if (t.type === 'SECTION') return screenAt(t, skip, x, y)
+    return t
+  }
+  return null
+}
+
 /**
- * Clears targets layers drawn by older versions of the plugin ("…removed when the plugin closes"). They carry a
- * session tag and none of the state this version keeps, so they cannot be picked up: left there, they would show
- * targets the panel does not know about. Whoever drew them, on whatever computer. Never anything untagged, never
- * the overlay this version keeps.
+ * Turns targets layers drawn by older versions of the plugin ("…removed when the plugin closes") into this version's.
+ * They carry a session tag and none of the state this version keeps, so they cannot be picked up as they are. The
+ * screens their targets sat on are worked out from where the targets are, and returned to be shown again; a layer
+ * someone put in such a layer by hand is moved back onto the page. The old layer itself goes only once this version
+ * has saved those screens (clearConverted), so an interruption (page change, closing) cannot lose them. Whoever drew it.
  */
-function removeLeftoverOverlays(): void {
-  figma.currentPage
-    .findChildren((n) => {
-      if (n.type !== 'FRAME' || n.getSharedPluginData(SHARED, KEY_STATE) !== '') return false
-      const tag = n.getPluginData(KEY_OVERLAY)
-      return isSessionTag(tag) && tag !== SESSION
-    })
-    // Older builds did not tag their drawing, so everything in such a layer is theirs: it goes as a whole.
-    .forEach((n) => n.remove())
+function convertOldOverlays(): SceneNode[] {
+  const page = figma.currentPage
+  const old = page.children.filter((n) => {
+    if (n.type !== 'FRAME' || n.getSharedPluginData(SHARED, KEY_STATE) !== '') return false
+    const tag = n.getPluginData(KEY_OVERLAY)
+    return isSessionTag(tag) && tag !== SESSION
+  }) as FrameNode[]
+  if (!old.length) {
+    converting = null
+    return []
+  }
+  const screens: SceneNode[] = []
+  for (const o of old) {
+    try {
+      for (const child of o.children.slice()) {
+        if (!isOldDrawing(child)) {
+          // Someone's own layer: back onto the page, where it is now (rotation included).
+          const at = child.absoluteTransform
+          const b = child.absoluteBoundingBox
+          page.appendChild(child)
+          if ('rotation' in child && child.rotation) {
+            child.relativeTransform = at
+          } else if (b) {
+            child.x = at ? at[0][2] : b.x
+            child.y = at ? at[1][2] : b.y
+          }
+          continue
+        }
+        if (child.type !== 'RECTANGLE') continue
+        const b = child.absoluteBoundingBox
+        if (!b) continue
+        const under = screenAt(page, old, b.x + b.width / 2, b.y + b.height / 2)
+        if (under && screens.indexOf(under) < 0) screens.push(under)
+      }
+    } catch (e) {
+      // deleted meanwhile
+    }
+  }
+  if (!screens.length) {
+    // Nothing of it to show again: it can go now.
+    for (const o of old) {
+      try {
+        o.remove()
+      } catch (e) {
+        // already gone
+      }
+    }
+    converting = null
+    return []
+  }
+  converting = { page, frames: old, screens: screens.slice() }
+  return screens
+}
+
+/** Removes the old targets layers being converted once the saved state lists their screens. True when it removed. */
+function clearConverted(): boolean {
+  const c = converting
+  if (!c || c.page !== figma.currentPage) return false
+  let saved: string[] = []
+  try {
+    saved = (JSON.parse(knownState) as SavedState).pinned || []
+  } catch (e) {
+    return false
+  }
+  if (!c.screens.every((n) => isGone(n) || saved.indexOf(n.id) >= 0)) return false
+  converting = null
+  let removed = false
+  for (const o of c.frames) {
+    try {
+      if (!o.removed) {
+        o.remove()
+        removed = true
+      }
+    } catch (e) {
+      // already gone
+    }
+  }
+  return removed
 }
 
 function newTarget(frame: FrameNode, forId: string): Drawn {
@@ -1249,6 +1356,7 @@ function syncOverlay(s: Scan, careful: boolean): void {
   }
   // What is shown is kept on the overlay, so it is there again when the plugin is next opened, by anyone.
   if (saveState(frame)) wrote = true
+  if (clearConverted()) wrote = true
   if (wrote) lastOwnWrite = Date.now()
 }
 
@@ -1472,55 +1580,96 @@ interface NoteTokens {
 /** The OneUI tokens, once found in this file; null when they are not available (fixed values are used then). */
 let noteTokens: NoteTokens | null = null
 let noteTokensTried = false
-/** The targets layer the note modes were last set on. */
-let modesSetOn = ''
+/** The modes on the targets layer as last seen right after setting them. */
+let modesSeen = ''
+
+/** When the OneUI tokens were last looked for without an answer (Figma slow): asked again after a while. */
+let noteTokensRetryAt = 0
 
 async function loadNoteTokens(): Promise<void> {
-  if (noteTokensTried) return
+  if (noteTokens || (noteTokensTried && Date.now() < noteTokensRetryAt)) return
   noteTokensTried = true
-  const variable = async (key: string): Promise<Variable | null> => {
+  let slow = false
+  /**
+   * Figma's answer, or null. An error is an answer (the variable is not in the library, or the library is not
+   * enabled); only silence past the deadline counts as Figma being slow.
+   */
+  const ask = async <T>(work: () => Promise<T>): Promise<T | null> => {
+    const noAnswer = { none: true }
+    let got: { v: T } | { failed: true } | typeof noAnswer
     try {
-      return await bounded(figma.variables.importVariableByKeyAsync(key), null, 8000)
+      got = await bounded<{ v: T } | { failed: true } | typeof noAnswer>(
+        work().then(
+          (v) => ({ v }),
+          () => ({ failed: true as const }),
+        ),
+        noAnswer,
+        8000,
+      )
     } catch (e) {
-      return null // the library is not enabled in this file, or the variable is gone
+      return null
     }
+    if (got === noAnswer) {
+      slow = true
+      return null
+    }
+    return 'v' in got ? got.v : null
   }
-  const fill = await variable(ONEUI_NOTE.fill)
-  const text = await variable(ONEUI_NOTE.text)
-  const padX = await variable(ONEUI_NOTE.padX)
-  const padY = await variable(ONEUI_NOTE.padY)
-  let style: TextStyle | null = null
-  try {
-    const st = await bounded(figma.importStyleByKeyAsync(ONEUI_NOTE.textStyle), null, 8000)
-    if (st && st.type === 'TEXT') {
-      await figma.loadFontAsync((st as TextStyle).fontName)
-      style = st as TextStyle
+  const variable = (key: string): Promise<Variable | null> => ask(() => figma.variables.importVariableByKeyAsync(key))
+  const textStyle = async (): Promise<TextStyle | null> => {
+    try {
+      const style = await ask(() => figma.importStyleByKeyAsync(ONEUI_NOTE.textStyle))
+      if (!style || style.type !== 'TEXT') return null
+      await figma.loadFontAsync((style as TextStyle).fontName)
+      return style as TextStyle
+    } catch (e) {
+      return null // the style is not in the library, or its font cannot be loaded here
     }
-  } catch (e) {
-    style = null
   }
   // A mode is set through its collection, and a library collection is reached through one of its variables.
-  const modes: NoteTokens['modes'] = []
-  for (const [key, modeName] of ONEUI_NOTE.modes) {
+  const mode = async ([key, modeName]: [string, string]): Promise<NoteTokens['modes'][0] | null> => {
     try {
-      const list = await bounded(figma.teamLibrary.getVariablesInLibraryCollectionAsync(key), [] as LibraryVariable[], 8000)
+      const list = (await ask(() => figma.teamLibrary.getVariablesInLibraryCollectionAsync(key))) || []
       // Any variable of the collection leads to it: try a few, in case one cannot be imported.
       let one: Variable | null = null
       for (const lv of list.slice(0, 3)) {
         one = await variable(lv.key)
         if (one) break
       }
-      const collection = one ? await bounded(figma.variables.getVariableCollectionByIdAsync(one.variableCollectionId), null, 8000) : null
-      const mode = collection ? collection.modes.find((m) => m.name === modeName) : undefined
-      if (collection && mode) modes.push({ collection, modeId: mode.modeId })
+      const collection = one ? await ask(() => figma.variables.getVariableCollectionByIdAsync(one!.variableCollectionId)) : null
+      const m = collection ? collection.modes.find((x) => x.name === modeName) : undefined
+      return collection && m ? { collection, modeId: m.modeId } : null
     } catch (e) {
-      // not available in this file
+      return null
     }
   }
+  // Everything is asked at once, under one deadline: a slow library costs one wait, not one per call.
+  const all = Promise.all([
+    variable(ONEUI_NOTE.fill),
+    variable(ONEUI_NOTE.text),
+    variable(ONEUI_NOTE.padX),
+    variable(ONEUI_NOTE.padY),
+    textStyle(),
+    Promise.all(ONEUI_NOTE.modes.map(mode)),
+  ])
+  const noAnswer = { none: true }
+  const got = await bounded<typeof noAnswer | [Variable | null, Variable | null, Variable | null, Variable | null, TextStyle | null, (NoteTokens['modes'][0] | null)[]]>(all, noAnswer, 12000)
+  if (got === noAnswer) slow = true
+  const [fill, text, padX, padY, style, found] = got === noAnswer ? [null, null, null, null, null, []] : (got as [Variable | null, Variable | null, Variable | null, Variable | null, TextStyle | null, (NoteTokens['modes'][0] | null)[]])
+  const modes = (found as (NoteTokens['modes'][0] | null)[]).filter((m): m is NoteTokens['modes'][0] => !!m)
   // The colours only mean "warning" with every one of their modes set: use the tokens only when all came through.
   noteTokens = fill && text && modes.length === ONEUI_NOTE.modes.length ? { fill, text, padX, padY, style, modes } : null
-  if (!noteTokens) notes.push('The OneUI Foundations library is not available in this file, so the notes use fixed colours.')
+  if (noteTokens) return
+  if (slow) {
+    // Not an answer: ask again in a minute, and say only what is known.
+    noteTokensRetryAt = Date.now() + 60000
+    notes.push('Figma was slow to answer about the OneUI library, so the notes use fixed colours for now.')
+  } else {
+    noteTokensRetryAt = Date.now() + 10 * 60000
+    notes.push('The OneUI Foundations library is not available in this file, so the notes use fixed colours.')
+  }
 }
+
 const NOTE_LEAD = "Container touch targets can't be applied to an instance. Apply on "
 
 let noteFonts: { regular: FontName; bold: FontName } | null = null
@@ -1701,7 +1850,8 @@ function styleBox(box: FrameNode, text: TextNode | null): void {
   box.cornerRadius = NOTE.radius
   box.fills = [notePaint(NOTE.fill, t ? t.fill : null)]
   box.clipsContent = false
-  if (text) text.fills = [notePaint(NOTE.text, t ? t.text : null, NOTE.textOpacity)]
+  // Bound to the token, the colour carries its own transparency; the measured 78.5 % is only for the fixed colour.
+  if (text) text.fills = [notePaint(NOTE.text, t ? t.text : null, t ? 1 : NOTE.textOpacity)]
 }
 
 function newNote(frame: FrameNode, fonts: { regular: FontName; bold: FontName }, key: string): NoteDrawn {
@@ -1751,7 +1901,12 @@ function writeNoteText(text: TextNode, n: Note, fonts: { regular: FontName; bold
     text
       .setTextStyleIdAsync(style.id)
       .then(() => {
-        if (!isGone(text) && text.characters === full) name()
+        if (isGone(text) || text.characters !== full) return
+        name()
+        // The style's line height changes the note's height: place the notes again.
+        lastOwnWrite = Date.now()
+        pending.any = true
+        scheduleLive()
       })
       .catch(() => {
         // The note keeps the same values, set directly.
@@ -1786,6 +1941,40 @@ function dropNote(key: string): void {
   noteDrawn.delete(key)
 }
 
+/** Fonts loaded for notes picked up from other sessions, and notes whose fonts could not be loaded. */
+const loadedTextFonts = new Set<string>()
+const unloadableNotes = new Set<string>()
+
+/** True when every font the text uses now is loaded, so its words can be rewritten. */
+function textReady(text: TextNode): boolean {
+  try {
+    if (text.characters.length === 0) return true
+    const fonts = text.getRangeAllFontNames(0, text.characters.length)
+    return fonts.every((f) => loadedTextFonts.has(`${f.family}/${f.style}`) || (noteFonts !== null && [noteFonts.regular, noteFonts.bold].some((n) => n.family === f.family && n.style === f.style)))
+  } catch (e) {
+    return true
+  }
+}
+
+function loadTextFonts(text: TextNode, key: string): void {
+  if (unloadableNotes.has(key)) return
+  let fonts: FontName[] = []
+  try {
+    fonts = text.getRangeAllFontNames(0, text.characters.length)
+  } catch (e) {
+    return
+  }
+  Promise.all(fonts.map((f) => figma.loadFontAsync(f).then(() => loadedTextFonts.add(`${f.family}/${f.style}`))))
+    .then(() => {
+      pending.any = true
+      scheduleLive()
+    })
+    .catch(() => {
+      // Not installed here: the note keeps the words it has.
+      unloadableNotes.add(key)
+    })
+}
+
 /** Every layer of a drawn note that sits directly in the overlay. */
 const noteParts = (d: NoteDrawn): SceneNode[] => [d.box, ...d.lines, ...d.arrows]
 
@@ -1810,17 +1999,34 @@ function drawNotes(frame: FrameNode): boolean {
   const fonts = noteFonts
   const want = fonts ? liveNotes() : []
   // The note's colours mean "warning" through these modes, set once on the targets layer that holds the notes.
-  // Set once per targets layer: Figma may report a library collection's mode under another id, and setting it on
-  // every pass would redraw for ever.
-  if (want.length && noteTokens && modesSetOn !== frame.id) {
-    const set = frame.explicitVariableModes || {}
-    for (const m of noteTokens.modes) {
-      if (set[m.collection.id] !== m.modeId) {
-        frame.setExplicitVariableModeForCollection(m.collection, m.modeId)
-        wrote = true
+  // Checked against what is really on the layer, so undo or a teammate taking them away puts them back. What Figma
+  // reports right after setting them is remembered: if it lists a library collection under another id, they are not
+  // set again on every pass.
+  if (want.length && noteTokens) {
+    let now = ''
+    try {
+      now = JSON.stringify(frame.explicitVariableModes || {})
+    } catch (e) {
+      now = ''
+    }
+    if (now !== modesSeen) {
+      for (const m of noteTokens.modes) {
+        try {
+          const set = frame.explicitVariableModes || {}
+          if (set[m.collection.id] !== m.modeId) {
+            frame.setExplicitVariableModeForCollection(m.collection, m.modeId)
+            wrote = true
+          }
+        } catch (e) {
+          // This mode cannot be set here: the note keeps the colours it has.
+        }
+      }
+      try {
+        modesSeen = JSON.stringify(frame.explicitVariableModes || {})
+      } catch (e) {
+        modesSeen = now
       }
     }
-    modesSetOn = frame.id
   }
   const seen = new Set<string>()
   const ins: NoteIn[] = []
@@ -1846,7 +2052,10 @@ function drawNotes(frame: FrameNode): boolean {
       wrote = true
     }
     const textSig = `${note.component}|${note.localId}`
-    if (d.textSig !== textSig) {
+    if (d.textSig !== textSig && !textReady(d.text)) {
+      // A note drawn by another session may use a font not loaded here yet: load it, then draw again.
+      loadTextFonts(d.text, note.key)
+    } else if (d.textSig !== textSig) {
       writeNoteText(d.text, note, fonts)
       d.box.name = `Touch target note · ${note.component}`
       d.textSig = textSig
@@ -2651,10 +2860,24 @@ function clearStrayParts(): void {
  */
 async function adoptFromPage(): Promise<void> {
   const page = figma.currentPage
+  // Targets drawn by an older version become this version's: the screens they were on are shown again.
+  let fromOld: SceneNode[] = []
+  try {
+    fromOld = convertOldOverlays()
+  } catch (e) {
+    fromOld = []
+  }
+  if (fromOld.length) {
+    pinned = outermost(livePinned().concat(fromOld))
+    overlayOn = true
+    cache = null
+    epoch++
+  }
   const started = epoch
   const frames = overlaysOnPage()
   const readAs = frames.map((f) => `${f.id}=${f.getSharedPluginData(SHARED, KEY_STATE)}`).join('|')
   if (!frames.length) {
+    if (fromOld.length) return // drawn by the next pass, in a layer of this version
     if (overlayOn || pinned || instanceNotes.length) {
       overlayOn = false
       pinned = null
@@ -2723,6 +2946,7 @@ async function adoptFromPage(): Promise<void> {
   heldIds = held
   adoptFrame(first)
   clearStrayParts()
+  for (const n of fromOld) if (!isGone(n) && roots.indexOf(n) < 0) roots.push(n)
   pinned = roots.length ? outermost(roots) : null
   overlayOn = roots.length > 0
   instanceNotes = overlayOn ? restored : []
@@ -2741,14 +2965,6 @@ async function adoptFromPage(): Promise<void> {
 async function handle(msg: { type: string; [k: string]: unknown }): Promise<void> {
   switch (msg.type) {
     case 'tt:init': {
-      try {
-        const stored = await bounded(figma.clientStorage.getAsync(SESSIONS_KEY), undefined, 3000)
-        earlierSessions = Array.isArray(stored) ? stored.filter((x) => isSessionTag(x) && x !== SESSION) : []
-        await bounded(figma.clientStorage.setAsync(SESSIONS_KEY, earlierSessions.concat(SESSION).slice(-8)), undefined, 3000)
-      } catch (e) {
-        earlierSessions = []
-      }
-      removeLeftoverOverlays()
       moveOldChoices()
       watchSelection()
       // Targets shown earlier (by anyone) are still on the page: take them over and bring them up to date.
@@ -3386,11 +3602,6 @@ figma.on('currentpagechange', () => {
   drawn = new Map()
   noteDrawn = new Map()
   // Each step on its own: a failure in one must not stop the plugin listening on the new page.
-  try {
-    removeLeftoverOverlays()
-  } catch (e) {
-    report(e)
-  }
   try {
     watchCurrentPage()
   } catch (e) {

@@ -470,3 +470,13 @@ test('a note for several copies has one connector, to the copy nearest to it', (
   assert.equal(l.side, 'left')
   assert.deepEqual(l.lines[0][l.lines[0].length - 1], { x: 20, y: 112 })
 })
+
+test('the connector goes to the copy that is really closest, not one far below that sits a little further out', () => {
+  const screen = { x: 0, y: 0, w: 390, h: 844 }
+  // A is the topmost copy, so the note sits level with it; B is 2 px further left but 700 px lower.
+  const a = { x: 22, y: 100, w: 24, h: 24 }
+  const b = { x: 20, y: 800, w: 24, h: 24 }
+  const [o] = placeNotes([{ id: 'n', targets: [a, b], area: screen, w: 283, h: 56 }])
+  assert.equal(o.side, 'left')
+  assert.deepEqual(o.lines[0][o.lines[0].length - 1], { x: 22, y: 112 })
+})

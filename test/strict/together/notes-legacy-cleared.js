@@ -1,5 +1,5 @@
-// An older build's overlay (session tag, children without the shared 'for' tag, as HEAD~1 draws them) is "cleared":
-// are its targets, notes and connectors removed, or dumped onto the page?
+// An older build's overlay (session tag, children without the shared 'for' tag, as HEAD~1 draws them) is converted:
+// its drawing must go, never be dumped onto the page, and its screen is shown again by this version.
 const { lib, ONEUI } = require('./notes-common')
 ;(async () => {
   const W = lib.makeWorld({ library: ONEUI })
@@ -12,7 +12,9 @@ const { lib, ONEUI } = require('./notes-common')
   W.page.appendChild(old)
   const before = W.page.children.length
   const A = W.addPlugin('A'); await A.send('init'); await W.run(1000)
-  const loose = W.page.children.filter((n) => /·|Touch target/.test(n.name)).map((n) => `${n.type} ${n.name}`)
-  lib.report(`legacy overlay cleared without leaving its drawing on the page (old removed=${old.removed}, page children ${before} -> ${W.page.children.length})`, old.removed && loose.length === 0, loose)
+  // The old layer is converted: it goes, and the screen its targets were on is shown by this version, in a targets
+  // layer of this version. Nothing of the old drawing is left loose on the page.
+  const loose = W.page.children.filter((n) => /·|Touch target/.test(n.name) && !n.getSharedPluginData('touchtargets', 'overlay')).map((n) => `${n.type} ${n.name}`)
+  lib.report(`legacy overlay converted without leaving its drawing on the page (old removed=${old.removed}, page children ${before} -> ${W.page.children.length})`, old.removed && loose.length === 0 && A.state().overlayOn && W.overlays().length === 1, loose)
   lib.summary()
 })()

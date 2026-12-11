@@ -121,8 +121,9 @@ async function fresh(o) { const W = makeWorld(o); const S = scene(W); const A = 
     await A.select([S.screen]); await A.send('overlay')
     const sizeOk = A.resizeCalls.every(([w, h]) => Number.isInteger(w) && Number.isInteger(h) && w >= 240 && w <= 640 && h >= 120 && h <= 900)
     report(`corrupt storage (${label}): starts, shows targets, sane window`, health(W, A, label) && A.state().overlayOn && W.rectsOf().length === 6 && sizeOk, { size: A.resizeCalls, on: A.state().overlayOn })
-    const stored = A.storage['touch-target-sessions-v1']
-    report(`corrupt storage (${label}): session list rewritten cleanly`, Array.isArray(stored) && stored.length <= 8 && stored.every((x) => typeof x === 'string'), Array.isArray(stored) ? stored.length : stored)
+    // The list of earlier runs is no longer kept (older targets layers are converted, whoever drew them): whatever
+    // an older version left there is simply not read.
+    report(`corrupt storage (${label}): an old session list is not read or rewritten`, JSON.stringify(A.storage['touch-target-sessions-v1']) === JSON.stringify(storage['touch-target-sessions-v1']), A.storage['touch-target-sessions-v1'])
   }
   {
     const W = makeWorld(); const S = scene(W)

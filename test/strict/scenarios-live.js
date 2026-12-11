@@ -215,7 +215,7 @@ async function freshDrawing(W, A, roots) {
     const W = makeWorld(); const S = scene(W)
     const A = W.addPlugin('A'); await A.send('init')
     await A.select([S.screen]); await A.send('overlay'); await W.run(3000)
-    const B = W.addPlugin('B', { storage: { [SESS]: A.storage[SESS].slice() } })
+    const B = W.addPlugin('B', { storage: Object.assign({}, A.storage) })
     await B.send('init'); await W.run(6000)
     report('same person, second window opens the plugin: first window keeps its targets', W.overlays().length === 1 && A.state().overlayOn && W.rectsOf().length === 6 && health(W, A, 'two windows A') && health(W, B, 'two windows B'), { overlays: W.overlays().length, rects: W.rectsOf().length })
     const sa = countScans(W, S.nav)
