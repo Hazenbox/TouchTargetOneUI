@@ -1,0 +1,16 @@
+<style>
+  body { font: 12px/1.45 Inter, system-ui, sans-serif; margin: 0; padding: 10px; color: #222; }
+  p { margin: 0 0 8px; }
+  textarea { width: 100%; height: 330px; box-sizing: border-box; font: 11px/1.4 ui-monospace, Menlo, monospace; }
+  button { margin-top: 8px; font: inherit; padding: 6px 12px; }
+</style>
+<p>Select the layers to check, then press Run. Copy the result and paste it to Claude.</p><p>It reads only, except one test: it makes copies of the connector and the note, tries them, and deletes them again.</p>
+<button id="run">Run</button>
+<textarea id="out" readonly></textarea>
+<button id="copy">Copy</button>
+<script>
+  const out = document.getElementById('out')
+  document.getElementById('run').onclick = () => { out.value = 'Looking…'; parent.postMessage({ pluginMessage: 'run' }, '*') }
+  document.getElementById('copy').onclick = () => { out.select(); document.execCommand('copy') }
+  onmessage = (e) => { if (e.data.pluginMessage) out.value = e.data.pluginMessage }
+</script>
