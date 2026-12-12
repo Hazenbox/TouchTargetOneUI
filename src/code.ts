@@ -3065,6 +3065,12 @@ async function adoptFromPage(): Promise<void> {
 }
 
 async function handle(msg: { type: string; [k: string]: unknown }): Promise<void> {
+  // The targets layer was deleted (by hand, undo, a teammate's Hide) and the plugin has not caught up yet: that
+  // Hide comes first, so it applies to what was shown before this press, not to what the press shows.
+  if (msg.type !== 'tt:init' && overlayRef && isGone(overlayRef)) {
+    pending.reload = false
+    await adoptFromPage()
+  }
   switch (msg.type) {
     case 'tt:init': {
       moveOldChoices()

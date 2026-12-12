@@ -2569,6 +2569,10 @@
     if (!overlayOn && !held.length) removeOverlay(true);
   }
   async function handle(msg) {
+    if (msg.type !== "tt:init" && overlayRef && isGone(overlayRef)) {
+      pending.reload = false;
+      await adoptFromPage();
+    }
     switch (msg.type) {
       case "tt:init": {
         moveOldChoices();
