@@ -275,9 +275,19 @@ function forgetCollections(olderThan: number): void {
   interactionAt = Date.now()
 }
 
-async function isInteractionId(id: string): Promise<boolean> {
+function isInteractionId(id: string): Promise<boolean> {
   const known = interactionById.get(id)
-  if (known !== undefined) return known
+  if (known !== undefined) return Promise.resolve(known)
+  if (!collectionAsks) return askInteractionId(id)
+  let p = collectionAsks.get(id)
+  if (!p) {
+    p = askInteractionId(id)
+    collectionAsks.set(id, p)
+  }
+  return p
+}
+
+async function askInteractionId(id: string): Promise<boolean> {
   const before = interactionLastKnown.get(id) === true
   if (Date.now() < collectionsSlowUntil) {
     // Figma stopped answering a moment ago: do not wait again for each collection, and say so.
@@ -323,6 +333,33 @@ async function anyInteraction(ids: readonly string[]): Promise<boolean> {
   return false
 }
 
+/**
+ * Questions to Figma already on their way during a look, so the same one is not asked twice when layers are
+ * looked at side by side: a copy's main component, a variable collection. They exist only while a look runs:
+ * outside one (the picker, a choice) everything is asked afresh, as a swap or a rename may have happened since.
+ */
+let mainAsks: Map<string, Promise<{ main: ComponentNode | null } | null>> | null = null
+let collectionAsks: Map<string, Promise<boolean>> | null = null
+
+/** A copy's main component, asked once per look. Null: no answer in time. */
+function askMain(node: InstanceNode): Promise<{ main: ComponentNode | null } | null> {
+  let p = mainAsks ? mainAsks.get(node.id) : undefined
+  if (!p) {
+    let work: Promise<{ main: ComponentNode | null }>
+    try {
+      work = node.getMainComponentAsync().then(
+        (main) => ({ main }),
+        () => ({ main: null }),
+      )
+    } catch (e) {
+      work = Promise.resolve({ main: null })
+    }
+    p = bounded<{ main: ComponentNode | null } | null>(work, null, 8000, slowNote)
+    if (mainAsks) mainAsks.set(node.id, p)
+  }
+  return p
+}
+
 function modeIds(node: BaseNode | null): string[] {
   if (!node || !('explicitVariableModes' in node)) return []
   const modes = node.explicitVariableModes
@@ -357,23 +394,7 @@ async function hasInteractionMode(node: SceneNode): Promise<boolean> {
   if (known !== undefined) return known
   // Figma stopped answering a moment ago (the designer has been told): do not wait for each copy in turn.
   if (Date.now() < slowUntil) return false
-  interface Answer {
-    main: ComponentNode | null
-  }
-  let answer: Answer | null
-  try {
-    answer = await bounded<Answer | null>(
-      node.getMainComponentAsync().then(
-        (main) => ({ main }),
-        () => ({ main: null }),
-      ),
-      null,
-      8000,
-      slowNote,
-    )
-  } catch (e) {
-    answer = { main: null }
-  }
+  const answer = await askMain(node)
   // No answer in time: unknown, so it is asked again on the next look.
   if (!answer) return false
   let yes = false
@@ -441,7 +462,8 @@ async function componentOf(node: SceneNode): Promise<{ keys: string[]; name: str
     if (node.type === 'INSTANCE') {
       // Figma stopped answering a moment ago: do not wait for each of these in turn.
       if (Date.now() < slowUntil) return null
-      main = await bounded(node.getMainComponentAsync(), null, 8000, slowNote)
+      const answer = await askMain(node)
+      main = answer ? answer.main : null
     }
     else if (node.type === 'COMPONENT') main = node
     if (!main) return null
@@ -512,13 +534,33 @@ function isWrapper(node: BaseNode | null): node is FrameNode {
 /** Lets Figma handle input for a moment. A long scan would otherwise freeze the canvas. */
 const breathe = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
+/** How many layers are asked about at once. Each question to Figma waits for an answer; one at a time, a big screen takes ages. */
+const ASK_AT_ONCE = 32
+
 async function collect(roots: readonly SceneNode[], visited?: Set<string>, sawInstance?: { yes: boolean }): Promise<Found[]> {
-  const found: Found[] = []
   const anyComponentMarks = Object.keys(componentMarks).length > 0
   // Each look asks about variable collections afresh: an answer from an earlier look may be out of date.
   forgetCollections(0)
+  mainAsks = new Map()
+  collectionAsks = new Map()
+  try {
+    return await collectNow(roots, anyComponentMarks, visited, sawInstance)
+  } finally {
+    mainAsks = null
+    collectionAsks = null
+  }
+}
+
+async function collectNow(roots: readonly SceneNode[], anyComponentMarks: boolean, visited?: Set<string>, sawInstance?: { yes: boolean }): Promise<Found[]> {
   let steps = 0
 
+  // First every layer is listed (quick, nothing asked of Figma); then the layers are looked at side by side.
+  interface Item {
+    node: SceneNode
+    insideInstance: boolean
+    mark: string
+  }
+  const items: Item[] = []
   async function walk(node: SceneNode, insideInstance: boolean): Promise<void> {
     if (++steps % 400 === 0) await breathe()
     let children: readonly SceneNode[] | null = null
@@ -529,15 +571,7 @@ async function collect(roots: readonly SceneNode[], visited?: Set<string>, sawIn
       if (node.getPluginData(KEY_OVERLAY)) return
       if (visited) visited.add(node.id)
       if (sawInstance && node.type === 'INSTANCE') sawInstance.yes = true
-
-      if (!isWrapper(node)) {
-        const mark = readData(node, KEY_MARK)
-        const reason: Reason | null = mark === 'yes' ? 'marked' : mark === 'no' ? null : await autoReason(node, anyComponentMarks)
-        const box = node.absoluteBoundingBox
-        if (reason && box && box.width > 0 && box.height > 0) {
-          found.push({ node, reason, insideInstance, wrapper: isWrapper(node.parent) ? node.parent : null })
-        }
-      }
+      if (!isWrapper(node)) items.push({ node, insideInstance, mark: readData(node, KEY_MARK) })
       if ('children' in node) children = node.children.slice()
     } catch (e) {
       // A layer deleted while we were looking is simply no longer there. Anything else is a real problem.
@@ -554,6 +588,50 @@ async function collect(roots: readonly SceneNode[], visited?: Set<string>, sawIn
   for (const root of roots) {
     if (isGone(root)) continue
     await walk(root, lockedInInstance(root))
+  }
+
+  const reasons: (Reason | null)[] = new Array(items.length).fill(null)
+  let next = 0
+  let looked = 0
+  // One pause for all: every 400 layers, every worker waits while Figma gets a turn (the canvas stays responsive).
+  let pause: Promise<void> | null = null
+  let failed = false
+  async function worker(): Promise<void> {
+    while (next < items.length && !failed) {
+      if (pause) await pause
+      if (failed || next >= items.length) return
+      const i = next++
+      const it = items[i]
+      if (++looked % 400 === 0) pause = breathe().then(() => {
+        pause = null
+      })
+      try {
+        if (it.node.removed) continue
+        reasons[i] = it.mark === 'yes' ? 'marked' : it.mark === 'no' ? null : await autoReason(it.node, anyComponentMarks)
+      } catch (e) {
+        if (isGone(it.node)) continue
+        failed = true // the look has failed: the others stop asking
+        throw e
+      }
+    }
+  }
+  const workers: Promise<void>[] = []
+  for (let w = 0; w < Math.min(ASK_AT_ONCE, items.length); w++) workers.push(worker())
+  await Promise.all(workers)
+
+  const found: Found[] = []
+  for (let i = 0; i < items.length; i++) {
+    const reason = reasons[i]
+    if (!reason) continue
+    const node = items[i].node
+    try {
+      if (node.removed) continue
+      const box = node.absoluteBoundingBox
+      if (box && box.width > 0 && box.height > 0) found.push({ node, reason, insideInstance: items[i].insideInstance, wrapper: isWrapper(node.parent) ? node.parent : null })
+    } catch (e) {
+      if (isGone(node)) continue
+      throw e
+    }
   }
   // A layer can also vanish after it was found, while the rest was being looked at.
   // And a layer reached through two selected roots counts once.
@@ -1677,6 +1755,15 @@ let noteFonts: { regular: FontName; bold: FontName } | null = null
 /** The library's typeface (JioType) when it is installed, else Inter, which every Figma has. */
 async function loadNoteFonts(): Promise<boolean> {
   if (noteFonts) return true
+  // Most files have JioType Var: load it straight away. Listing every installed font is slow in Figma.
+  try {
+    const direct = { regular: { family: 'JioType Var', style: 'Regular' }, bold: { family: 'JioType Var', style: 'Bold' } }
+    await Promise.all([figma.loadFontAsync(direct.regular), figma.loadFontAsync(direct.bold)])
+    noteFonts = direct
+    return true
+  } catch (e) {
+    // Not installed under that name: look through what is.
+  }
   const choices: { regular: FontName; bold: FontName }[] = []
   try {
     const all = await bounded(figma.listAvailableFontsAsync(), [] as Font[], 8000)
@@ -1695,8 +1782,7 @@ async function loadNoteFonts(): Promise<boolean> {
   choices.push({ regular: { family: 'Inter', style: 'Regular' }, bold: { family: 'Inter', style: 'Bold' } })
   for (const c of choices) {
     try {
-      await figma.loadFontAsync(c.regular)
-      await figma.loadFontAsync(c.bold)
+      await Promise.all([figma.loadFontAsync(c.regular), figma.loadFontAsync(c.bold)])
       noteFonts = c
       return true
     } catch (e) {
@@ -1776,6 +1862,24 @@ async function notesFor(locked: readonly SceneNode[]): Promise<Note[]> {
     }
   }
   return Array.from(byKey.values())
+}
+
+/** Fonts and library tokens being loaded for notes picked up on opening; the notes are left as they are meanwhile. */
+let notesPrep: Promise<void> | null = null
+
+function prepareNotes(): void {
+  if (notesPrep) return
+  notesPrep = Promise.all([loadNoteFonts(), loadNoteTokens()])
+    .then(
+      () => undefined,
+      () => undefined,
+    )
+    .then(() => {
+      notesPrep = null
+      if (closed) return
+      pending.any = true
+      scheduleLive()
+    })
 }
 
 /** The notes to draw now, each with the copies that still exist, are visible and belong to a shown frame. */
@@ -1996,6 +2100,8 @@ function noteObstacles(areas: Set<string>): Rect[] {
 /** Brings the drawn notes in line with the notes that should show. Returns true when anything was written. */
 function drawNotes(frame: FrameNode): boolean {
   let wrote = false
+  // Still loading their fonts and colours: the notes on the page stay exactly as they are until then.
+  if (notesPrep && instanceNotes.length) return false
   const fonts = noteFonts
   const want = fonts ? liveNotes() : []
   // The note's colours mean "warning" through these modes, set once on the targets layer that holds the notes.
@@ -2950,12 +3056,8 @@ async function adoptFromPage(): Promise<void> {
   pinned = roots.length ? outermost(roots) : null
   overlayOn = roots.length > 0
   instanceNotes = overlayOn ? restored : []
-  if (instanceNotes.length) {
-    await loadNoteFonts()
-    await loadNoteTokens()
-    // Asking for the library takes a while: the page may have changed meanwhile. This reading is out of date then.
-    if (closed || figma.currentPage !== page || epoch !== started) return
-  }
+  // Their fonts and colours load alongside: the panel and the targets do not wait for them.
+  if (instanceNotes.length && !(noteFonts && noteTokensTried)) prepareNotes()
   cache = null
   epoch++
   // An overlay whose frames are all gone shows nothing: it is cleared away (unless Figma could not say).
@@ -3106,8 +3208,8 @@ async function handle(msg: { type: string; [k: string]: unknown }): Promise<void
         parts.push(`${r.insideInstance} skipped: inside a component instance.${where}`)
         if (fresh.length) {
           const addPage = figma.currentPage
-          if (!(await loadNoteFonts())) issues.push('The notes could not be drawn: no font could be loaded.')
-          else await loadNoteTokens()
+          const [fontsOk] = await Promise.all([loadNoteFonts(), loadNoteTokens()])
+          if (!fontsOk) issues.push('The notes could not be drawn: no font could be loaded.')
           // The page changed while the fonts and the library were looked up: the notes belong to the page left behind.
           if (noteFonts && figma.currentPage === addPage) {
             instanceNotes = instanceNotes.concat(fresh)

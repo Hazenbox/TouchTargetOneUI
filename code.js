@@ -481,9 +481,18 @@
     interactionById = /* @__PURE__ */ new Map();
     interactionAt = Date.now();
   }
-  async function isInteractionId(id) {
+  function isInteractionId(id) {
     const known = interactionById.get(id);
-    if (known !== void 0) return known;
+    if (known !== void 0) return Promise.resolve(known);
+    if (!collectionAsks) return askInteractionId(id);
+    let p = collectionAsks.get(id);
+    if (!p) {
+      p = askInteractionId(id);
+      collectionAsks.set(id, p);
+    }
+    return p;
+  }
+  async function askInteractionId(id) {
     const before = interactionLastKnown.get(id) === true;
     if (Date.now() < collectionsSlowUntil) {
       notes.push(slowNote());
@@ -520,6 +529,25 @@
     for (const id of ids) if (await isInteractionId(id)) return true;
     return false;
   }
+  var mainAsks = null;
+  var collectionAsks = null;
+  function askMain(node) {
+    let p = mainAsks ? mainAsks.get(node.id) : void 0;
+    if (!p) {
+      let work;
+      try {
+        work = node.getMainComponentAsync().then(
+          (main) => ({ main }),
+          () => ({ main: null })
+        );
+      } catch (e) {
+        work = Promise.resolve({ main: null });
+      }
+      p = bounded(work, null, 8e3, slowNote);
+      if (mainAsks) mainAsks.set(node.id, p);
+    }
+    return p;
+  }
   function modeIds(node) {
     if (!node || !("explicitVariableModes" in node)) return [];
     const modes = node.explicitVariableModes;
@@ -537,20 +565,7 @@
     const known = mainModeById.get(node.id);
     if (known !== void 0) return known;
     if (Date.now() < slowUntil) return false;
-    let answer;
-    try {
-      answer = await bounded(
-        node.getMainComponentAsync().then(
-          (main) => ({ main }),
-          () => ({ main: null })
-        ),
-        null,
-        8e3,
-        slowNote
-      );
-    } catch (e) {
-      answer = { main: null };
-    }
+    const answer = await askMain(node);
     if (!answer) return false;
     let yes = false;
     try {
@@ -602,7 +617,8 @@
       let main = null;
       if (node.type === "INSTANCE") {
         if (Date.now() < slowUntil) return null;
-        main = await bounded(node.getMainComponentAsync(), null, 8e3, slowNote);
+        const answer = await askMain(node);
+        main = answer ? answer.main : null;
       } else if (node.type === "COMPONENT") main = node;
       if (!main) return null;
       const set = main.parent && main.parent.type === "COMPONENT_SET" ? main.parent : null;
@@ -649,11 +665,22 @@
     return !!node && node.type === "FRAME" && readData(node, KEY_WRAPPER) !== "";
   }
   var breathe = () => new Promise((resolve) => setTimeout(resolve, 0));
+  var ASK_AT_ONCE = 32;
   async function collect(roots, visited, sawInstance) {
-    const found = [];
     const anyComponentMarks = Object.keys(componentMarks).length > 0;
     forgetCollections(0);
+    mainAsks = /* @__PURE__ */ new Map();
+    collectionAsks = /* @__PURE__ */ new Map();
+    try {
+      return await collectNow(roots, anyComponentMarks, visited, sawInstance);
+    } finally {
+      mainAsks = null;
+      collectionAsks = null;
+    }
+  }
+  async function collectNow(roots, anyComponentMarks, visited, sawInstance) {
     let steps = 0;
+    const items = [];
     async function walk(node, insideInstance) {
       if (++steps % 400 === 0) await breathe();
       let children = null;
@@ -663,14 +690,7 @@
         if (node.getPluginData(KEY_OVERLAY)) return;
         if (visited) visited.add(node.id);
         if (sawInstance && node.type === "INSTANCE") sawInstance.yes = true;
-        if (!isWrapper(node)) {
-          const mark = readData(node, KEY_MARK);
-          const reason = mark === "yes" ? "marked" : mark === "no" ? null : await autoReason(node, anyComponentMarks);
-          const box = node.absoluteBoundingBox;
-          if (reason && box && box.width > 0 && box.height > 0) {
-            found.push({ node, reason, insideInstance, wrapper: isWrapper(node.parent) ? node.parent : null });
-          }
-        }
+        if (!isWrapper(node)) items.push({ node, insideInstance, mark: readData(node, KEY_MARK) });
         if ("children" in node) children = node.children.slice();
       } catch (e) {
         if (isGone(node)) return;
@@ -684,6 +704,47 @@
     for (const root of roots) {
       if (isGone(root)) continue;
       await walk(root, lockedInInstance(root));
+    }
+    const reasons = new Array(items.length).fill(null);
+    let next = 0;
+    let looked = 0;
+    let pause = null;
+    let failed = false;
+    async function worker() {
+      while (next < items.length && !failed) {
+        if (pause) await pause;
+        if (failed || next >= items.length) return;
+        const i = next++;
+        const it = items[i];
+        if (++looked % 400 === 0) pause = breathe().then(() => {
+          pause = null;
+        });
+        try {
+          if (it.node.removed) continue;
+          reasons[i] = it.mark === "yes" ? "marked" : it.mark === "no" ? null : await autoReason(it.node, anyComponentMarks);
+        } catch (e) {
+          if (isGone(it.node)) continue;
+          failed = true;
+          throw e;
+        }
+      }
+    }
+    const workers = [];
+    for (let w = 0; w < Math.min(ASK_AT_ONCE, items.length); w++) workers.push(worker());
+    await Promise.all(workers);
+    const found = [];
+    for (let i = 0; i < items.length; i++) {
+      const reason = reasons[i];
+      if (!reason) continue;
+      const node = items[i].node;
+      try {
+        if (node.removed) continue;
+        const box = node.absoluteBoundingBox;
+        if (box && box.width > 0 && box.height > 0) found.push({ node, reason, insideInstance: items[i].insideInstance, wrapper: isWrapper(node.parent) ? node.parent : null });
+      } catch (e) {
+        if (isGone(node)) continue;
+        throw e;
+      }
     }
     const once = /* @__PURE__ */ new Set();
     return found.filter((f) => {
@@ -1494,6 +1555,13 @@
   var noteFonts = null;
   async function loadNoteFonts() {
     if (noteFonts) return true;
+    try {
+      const direct = { regular: { family: "JioType Var", style: "Regular" }, bold: { family: "JioType Var", style: "Bold" } };
+      await Promise.all([figma.loadFontAsync(direct.regular), figma.loadFontAsync(direct.bold)]);
+      noteFonts = direct;
+      return true;
+    } catch (e) {
+    }
     const choices = [];
     try {
       const all = await bounded(figma.listAvailableFontsAsync(), [], 8e3);
@@ -1511,8 +1579,7 @@
     choices.push({ regular: { family: "Inter", style: "Regular" }, bold: { family: "Inter", style: "Bold" } });
     for (const c of choices) {
       try {
-        await figma.loadFontAsync(c.regular);
-        await figma.loadFontAsync(c.bold);
+        await Promise.all([figma.loadFontAsync(c.regular), figma.loadFontAsync(c.bold)]);
         noteFonts = c;
         return true;
       } catch (e) {
@@ -1576,6 +1643,19 @@
       }
     }
     return Array.from(byKey.values());
+  }
+  var notesPrep = null;
+  function prepareNotes() {
+    if (notesPrep) return;
+    notesPrep = Promise.all([loadNoteFonts(), loadNoteTokens()]).then(
+      () => void 0,
+      () => void 0
+    ).then(() => {
+      notesPrep = null;
+      if (closed) return;
+      pending.any = true;
+      scheduleLive();
+    });
   }
   function liveNotes() {
     if (!noteFonts) return [];
@@ -1751,6 +1831,7 @@
   }
   function drawNotes(frame) {
     let wrote = false;
+    if (notesPrep && instanceNotes.length) return false;
     const fonts = noteFonts;
     const want = fonts ? liveNotes() : [];
     if (want.length && noteTokens) {
@@ -2482,11 +2563,7 @@
     pinned = roots.length ? outermost(roots) : null;
     overlayOn = roots.length > 0;
     instanceNotes = overlayOn ? restored : [];
-    if (instanceNotes.length) {
-      await loadNoteFonts();
-      await loadNoteTokens();
-      if (closed || figma.currentPage !== page || epoch !== started) return;
-    }
+    if (instanceNotes.length && !(noteFonts && noteTokensTried)) prepareNotes();
     cache = null;
     epoch++;
     if (!overlayOn && !held.length) removeOverlay(true);
@@ -2626,8 +2703,8 @@
           parts.push(`${r.insideInstance} skipped: inside a component instance.${where2}`);
           if (fresh.length) {
             const addPage = figma.currentPage;
-            if (!await loadNoteFonts()) issues.push("The notes could not be drawn: no font could be loaded.");
-            else await loadNoteTokens();
+            const [fontsOk] = await Promise.all([loadNoteFonts(), loadNoteTokens()]);
+            if (!fontsOk) issues.push("The notes could not be drawn: no font could be loaded.");
             if (noteFonts && figma.currentPage === addPage) {
               instanceNotes = instanceNotes.concat(fresh);
               const shown = livePinned();
